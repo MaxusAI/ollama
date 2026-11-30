@@ -76,12 +76,17 @@ func TestVisionEndToEnd(t *testing.T) {
 		mlx.ClearCache()
 	})
 
-	r := &Runner{Requests: make(chan Request), mlxThread: worker}
+	r := &Runner{Requests: make(chan queuedRequest), mlxThread: worker}
 	if err := worker.Do(context.Background(), func() error {
 		return r.Load(modelName)
 	}); err != nil {
 		t.Fatalf("load %s: %v", modelName, err)
 	}
+	// Requests run through upstream's batch scheduler, as in the server.
+	schedCtx, stopScheduler := context.WithCancel(context.Background())
+	schedDone := make(chan error, 1)
+	go func() { schedDone <- r.runBatchRequests(schedCtx) }()
+	defer func() { stopScheduler(); <-schedDone }()
 
 	ask := func(t *testing.T, question string, imgData []byte) string {
 		t.Helper()
@@ -90,13 +95,13 @@ func TestVisionEndToEnd(t *testing.T) {
 		opts.Temperature = 0
 		opts.ImageMaxTokens = 280 // one ladder rung down: faster, ample for a circle
 
-		request := Request{
+		request := request{
 			CompletionRequest: CompletionRequest{
 				Prompt:  "<bos><|turn>user\n[img-0] " + question + "<turn|>\n<|turn>model\n",
 				Options: opts,
 				Media:   []llm.MediaData{{Data: imgData, ID: 0, Kind: llm.MediaKindImage}},
 			},
-			Responses: make(chan CompletionResponse),
+			Responses: make(chan CompletionResponse, 8),
 		}
 		request.SamplerOpts = sample.Options{
 			Temperature: opts.Temperature,
@@ -137,11 +142,10 @@ func TestVisionEndToEnd(t *testing.T) {
 			}
 		}()
 
-		if err := worker.Do(ctx, func() error {
-			defer close(request.Responses)
-			return r.TextGenerationPipeline(ctx, request)
-		}); err != nil {
-			t.Fatalf("pipeline: %v", err)
+		select {
+		case r.Requests <- request:
+		case <-ctx.Done():
+			t.Fatalf("queue: %v", ctx.Err())
 		}
 		<-done
 		t.Logf("model output: %q", sb.String())

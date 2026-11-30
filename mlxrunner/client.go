@@ -254,10 +254,28 @@ func requestGrammar(req llm.CompletionRequest) json.RawMessage {
 	}
 	// The fork bounds whitespace runs inside the schema (maxWhitespaceRun);
 	// upstream's v0.34.4 wrapping puts free thinking ahead of it. Both apply:
-	// the bound belongs to the json_schema element wherever it sits.
+	// the bound belongs to the json_schema element wherever it sits, framed
+	// (upstream cecac8bf1) or not.
 	format := `{"type":"json_schema","max_whitespace_cnt":` + strconv.Itoa(maxWhitespaceRun) +
 		`,"json_schema":` + string(schema) + `}`
-	if len(req.ThinkingClose) > 0 {
+	if frames := req.FormatFrames; frames != nil {
+		var elements []string
+		if frames.ThinkingClose != "" {
+			excludes := make([]string, len(frames.ThinkingExcludes))
+			for i, marker := range frames.ThinkingExcludes {
+				excludes[i] = jsonString(marker)
+			}
+			body := `{"type":"any_text","excludes":[` + strings.Join(excludes, ",") + `]}`
+			close := grammarLiteral(frames.ThinkingClose)
+			if frames.ThinkingOpen == "" {
+				elements = append(elements, body, close)
+			} else {
+				thought := grammarSequence(grammarLiteral(frames.ThinkingOpen), body, close)
+				elements = append(elements, `{"type":"optional","content":`+thought+`}`)
+			}
+		}
+		format = grammarSequence(append(elements, grammarLiteral(frames.ContentOpen), format)...)
+	} else if len(req.ThinkingClose) > 0 {
 		excludes := make([]string, len(req.ThinkingClose))
 		closings := make([]string, len(req.ThinkingClose))
 		for i, closing := range req.ThinkingClose {
@@ -273,6 +291,14 @@ func requestGrammar(req llm.CompletionRequest) json.RawMessage {
 			`{"type":"optional","content":{"type":"sequence","elements":[` + closing + `,` + format + `]}}]}`
 	}
 	return json.RawMessage(`{"type":"structural_tag","format":` + format + `}`)
+}
+
+func grammarLiteral(text string) string {
+	return `{"type":"const_string","value":` + jsonString(text) + `}`
+}
+
+func grammarSequence(elements ...string) string {
+	return `{"type":"sequence","elements":[` + strings.Join(elements, ",") + `]}`
 }
 
 // jsonString quotes s without escaping the HTML characters tags carry.
@@ -411,6 +437,15 @@ func (c *Client) reportedContextLength(modelContextLength int) int {
 		return soft
 	}
 	return modelContextLength
+}
+
+func (c *Client) parallelContextHint() int {
+	// The VRAM-tier default is a soft limit. Only an explicitly configured
+	// context should reduce the per-slot memory projection.
+	if c.numCtxAuto {
+		return 0
+	}
+	return int(c.softContextLength.Load())
 }
 
 // Detokenize implements llm.LlamaServer.

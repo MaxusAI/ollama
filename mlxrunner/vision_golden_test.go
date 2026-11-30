@@ -100,7 +100,7 @@ func TestVisionGoldenParity(t *testing.T) {
 		mlx.ClearCache()
 	})
 
-	r := &Runner{Requests: make(chan Request), mlxThread: worker}
+	r := &Runner{Requests: make(chan queuedRequest), mlxThread: worker}
 	if err := worker.Do(context.Background(), func() error {
 		return r.Load(modelName)
 	}); err != nil {

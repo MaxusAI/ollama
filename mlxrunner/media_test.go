@@ -34,7 +34,6 @@ func TestExtendChunk(t *testing.T) {
 			{pos: 40, length: 8, item: &model.PreparedItem{Causal: true}},
 			{pos: 96, length: 4, item: &model.PreparedItem{}},
 		},
-		inputLen: 100,
 	}
 
 	cases := []struct{ pos, n, want int }{
@@ -49,13 +48,13 @@ func TestExtendChunk(t *testing.T) {
 		{96, 2, 3},  // trailing expansion at chunk start: clip one short of the prompt
 	}
 	for _, c := range cases {
-		if got := m.extendChunk(c.pos, c.n); got != c.want {
+		if got := m.extendChunk(c.pos, c.n, 99); got != c.want {
 			t.Errorf("extendChunk(%d, %d) = %d, want %d", c.pos, c.n, got, c.want)
 		}
 	}
 
 	var nilMedia *requestMedia
-	if got := nilMedia.extendChunk(0, 12); got != 12 {
+	if got := nilMedia.extendChunk(0, 12, 99); got != 12 {
 		t.Errorf("nil extendChunk = %d, want 12", got)
 	}
 }
@@ -82,12 +81,12 @@ func TestBatchMediaLifecycle(t *testing.T) {
 			Opaque:    7,
 		}
 		r := &Runner{Model: encodeCountingModel{calls: &calls}}
-		request := Request{
+		req := request{
 			Tokens:     make([]int32, 8),
 			MediaItems: []mediaItem{{pos: 2, length: 4, item: prepared}},
 		}
 
-		m := r.openMedia(request)
+		m := r.openMedia(req)
 		if m == nil {
 			t.Fatal("openMedia returned nil for a media request")
 		}
@@ -115,7 +114,7 @@ func TestBatchMediaLifecycle(t *testing.T) {
 		}
 		m.close()
 
-		if r.openMedia(Request{Tokens: make([]int32, 8)}) != nil {
+		if r.openMedia(request{Tokens: make([]int32, 8)}) != nil {
 			t.Fatal("openMedia returned non-nil for a text-only request")
 		}
 	})
@@ -267,20 +266,19 @@ func TestExtendChunkKeepsBidiBlocksInTheOpeningChunk(t *testing.T) {
 		// Three images whose last expansion ends at 3700, well past the 2 KiB
 		// prefill chunk — the shape that crashed before this guard existed.
 		m := &requestMedia{
-			inputLen: 4000,
 			items: []mediaItem{
 				bidiItem(10, 260), bidiItem(300, 1200), bidiItem(1600, 2100),
 			},
 		}
-		got := m.growOpeningChunk(0, prefillChunkSize())
+		got := m.growOpeningChunk(0, prefillChunkSize(), 3999)
 		if want := 3700; got != want {
 			t.Fatalf("opening chunk = %d, want %d (through the last expansion)", got, want)
 		}
 	})
 
 	t.Run("later chunks are not grown", func(t *testing.T) {
-		m := &requestMedia{inputLen: 4000, items: []mediaItem{bidiItem(10, 260)}}
-		if got := m.growOpeningChunk(3000, 512); got != 512 {
+		m := &requestMedia{items: []mediaItem{bidiItem(10, 260)}}
+		if got := m.growOpeningChunk(3000, 512, 3999); got != 512 {
 			t.Fatalf("chunk at 3000 = %d, want 512 untouched", got)
 		}
 	})
@@ -288,16 +286,16 @@ func TestExtendChunkKeepsBidiBlocksInTheOpeningChunk(t *testing.T) {
 	t.Run("causal media does not grow the opening chunk", func(t *testing.T) {
 		// glimmer and qwen3.5 scatter into cache history and need no such
 		// guarantee; growing for them would cost memory for nothing.
-		m := &requestMedia{inputLen: 4000, items: []mediaItem{causalItem(10, 3000)}}
-		if got := m.growOpeningChunk(0, prefillChunkSize()); got != prefillChunkSize() {
+		m := &requestMedia{items: []mediaItem{causalItem(10, 3000)}}
+		if got := m.growOpeningChunk(0, prefillChunkSize(), 3999); got != prefillChunkSize() {
 			t.Fatalf("opening chunk = %d, want %d for causal media", got, prefillChunkSize())
 		}
 	})
 
 	t.Run("growth is clipped to keep the decode seed", func(t *testing.T) {
-		m := &requestMedia{inputLen: 500, items: []mediaItem{bidiItem(10, 480)}}
-		if got := m.growOpeningChunk(0, 499); got != 499 {
-			t.Fatalf("opening chunk = %d, want 499 (inputLen-1)", got)
+		m := &requestMedia{items: []mediaItem{bidiItem(10, 480)}}
+		if got := m.growOpeningChunk(0, 499, 499); got != 499 {
+			t.Fatalf("opening chunk = %d, want 499 (the prefill limit)", got)
 		}
 	})
 }

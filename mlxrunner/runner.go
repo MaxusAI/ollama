@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/manifest"
 	"github.com/ollama/ollama/mlx"
 	"github.com/ollama/ollama/mlx/mlxthread"
@@ -29,14 +30,13 @@ import (
 	"github.com/ollama/ollama/mlxrunner/tokenizer"
 )
 
-// Request is a short-lived struct that carries a completion request through
+// request is a short-lived struct that carries a completion request through
 // a channel from the HTTP handler to the runner goroutine. The ctx field
 // must travel with the request so that cancellation propagates across the
 // channel boundary.
-type Request struct {
+type request struct {
 	CompletionRequest
 	Responses chan CompletionResponse
-	Pipeline  func(context.Context, Request) error
 
 	Ctx         context.Context //nolint:containedctx // Queued requests carry caller cancellation to the runner.
 	Tokens      []int32
@@ -46,17 +46,77 @@ type Request struct {
 	Grammar     *grammarCompilation
 }
 
+func (r request) context() context.Context { return r.Ctx }
+
+func (r request) reject(err error) {
+	r.Grammar.close()
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		// An unadmitted request has no queued responses, so the production
+		// buffer accepts this error without blocking scheduler teardown.
+		select {
+		case r.Responses <- CompletionResponse{Error: completionStatusError(err)}:
+		default:
+		}
+	}
+	close(r.Responses)
+}
+
+func completionStatusError(err error) *api.StatusError {
+	var statusErr api.StatusError
+	if !errors.As(err, &statusErr) {
+		statusErr = api.StatusError{
+			StatusCode:   http.StatusInternalServerError,
+			ErrorMessage: err.Error(),
+		}
+	}
+	return &statusErr
+}
+
+// An evaluation computes embeddings or decision scores from the supplied input without
+// entering the token decode loop. Its callback runs on the MLX worker.
+type evaluationRequest struct {
+	ctx    context.Context //nolint:containedctx // Queued requests carry caller cancellation to the runner.
+	tokens []int32
+	items  []mediaItem
+	open   func(*batchSlot, []*prefixCache) (*evaluationState, error)
+	done   chan error
+}
+
+func (r *evaluationRequest) reject(err error) { r.done <- err }
+
+func (r *evaluationRequest) context() context.Context { return r.ctx }
+
+type speechRequest struct {
+	ctx   context.Context //nolint:containedctx // Queued requests carry caller cancellation to the runner.
+	input llm.SpeechRequest
+	state model.SpeechState
+	queue *audioQueue
+	done  chan error
+}
+
+func (r *speechRequest) reject(err error) { r.done <- err }
+
+func (r *speechRequest) context() context.Context { return r.ctx }
+
+// All request types share admission and the same slot limit. Once admitted,
+// the scheduler advances each type using its own model operations.
+type queuedRequest interface {
+	context() context.Context
+	// reject releases a request that has not acquired a slot.
+	reject(error)
+}
+
 type Runner struct {
-	Model         model.Model
-	weights       *mlx.Scope
-	Tokenizer     *tokenizer.Tokenizer
-	Requests      chan Request
-	EmbedRequests chan EmbeddingRequest
-	Sampler       *sample.Sampler
-	cache         *prefixCache
-	scoreCache    *prefixCache
-	scoreHidden   *cache.HiddenCache
-	contextLength int
+	parallel         int
+	parallelContext  int
+	fullContextBytes int64 // Estimated per-client storage at the projected context size.
+	Model            model.Model
+	weights          *mlx.Scope
+	Tokenizer        *tokenizer.Tokenizer
+	Requests         chan queuedRequest
+	Sampler          *sample.Sampler
+	cache            *prefixCache
+	contextLength    int
 	// numCtx is the explicit num_ctx the runner was started with (--ctx-size),
 	// 0 when none was given. It caps contextLength, the window Prepare holds
 	// prompts to and the KV cache can grow to (ADR 0050).
@@ -68,6 +128,9 @@ type Runner struct {
 	// spec is the speculative-decoding subsystem. Nil when the model ships no
 	// draft head.
 	spec *speculation
+
+	// Last retention observation for new slots; accessed on the MLX worker.
+	snapshotLimitBytes int64
 }
 
 func (r *Runner) Load(modelName string) error {
@@ -83,7 +146,7 @@ func (r *Runner) Load(modelName string) error {
 	// After the weights are resident, so the "previous" it logs and any cache
 	// it trims reflect a loaded model rather than an empty allocator.
 	configureCacheLimit()
-
+	r.configureParallelism()
 	return nil
 }
 
@@ -153,6 +216,7 @@ func (r *Runner) loadModel(modelName string) (weights []*mlx.Array, err error) {
 		}
 
 		r.Model = m
+		mlx.EnableCompile()
 		// Speech-only models have no tokenizer; models that also chat need
 		// the text pipeline.
 		if _, ok := m.(model.SpeechModel); ok && m.Tokenizer() == nil {
@@ -163,14 +227,26 @@ func (r *Runner) loadModel(modelName string) (weights []*mlx.Array, err error) {
 		if r.numCtx > 0 {
 			slog.Info("enforcing explicit num_ctx", "num_ctx", r.numCtx, "model_max", m.MaxContextLength(), "context_length", r.contextLength)
 		}
+		// Decision and embedding models read hidden states directly. They do
+		// not need a text sampler or a synthetic generation forward for grammar.
+		if _, ok := m.(model.Scorer); ok {
+			return w
+		}
+		if _, ok := m.(interface{ EmbeddingDim() int }); ok {
+			return w
+		}
 		caches := m.NewCaches()
 		draftCaches := newDraftCaches(draftModel)
 		r.cache = newPrefixCache(slices.Concat(caches, draftCaches))
 		r.Sampler = sample.New(r.contextLength)
-		r.spec = newSpeculation(r, draftModel, caches, draftCaches)
-		r.grammarEngine = newGrammarEngine(logitsWidth(m), r.Tokenizer)
-
-		mlx.EnableCompile()
+		r.spec = newSpeculation(r, pipelineSlot, draftModel, caches, draftCaches)
+		var capacity int
+		if r.parallel <= 0 && mlx.MetalIsAvailable() {
+			capacity = parallelContextLength(r.contextLength, r.parallelContext)
+		}
+		width, fullContextBytes := modelShapes(m, draftModel, capacity)
+		r.fullContextBytes = fullContextBytes
+		r.grammarEngine = newGrammarEngine(width, r.Tokenizer)
 
 		return w
 	})
@@ -190,8 +266,6 @@ func servedContextLength(numCtx, maxContext int) int {
 func (r *Runner) Close() {
 	r.cache.close()
 	r.cache = nil
-	r.scoreCache.close()
-	r.scoreCache, r.scoreHidden = nil, nil
 	if r.grammarEngine != nil {
 		r.grammarEngine.close()
 		r.grammarEngine = nil
@@ -390,26 +464,72 @@ func parseMemoryBudget(s string) (int, bool) {
 	return int(v), true
 }
 
-// logitsWidth reads a model's logits width off a one-token forward's static
-// shape — the same Forward and Unembed path decode logits take. Nothing is
-// evaluated.
-func logitsWidth(m model.Model) (width int) {
+// modelShapes inspects the existing one-token load graph without evaluating it.
+// Cache dimensions come from the same forward used for inference, including the
+// drafter, at the projected context size.
+func modelShapes(m model.Model, draft model.DraftModel, tokens int) (width int, fullContextBytes int64) {
 	mlx.Scoped(func() {
 		caches := m.NewCaches()
-		hidden, _ := m.Forward(&batch.Batch{
+		var draftCaches []cache.Cache
+		if tokens > 0 {
+			draftCaches = newDraftCaches(draft)
+		}
+		defer func() {
+			for _, c := range slices.Concat(caches, draftCaches) {
+				if c != nil {
+					c.Free()
+				}
+			}
+		}()
+		b := &batch.Batch{
 			InputIDs:     mlx.FromValues([]int32{0}, 1, 1),
 			SeqOffsets:   []int32{0},
 			SeqQueryLens: []int32{1},
-		}, caches)
+		}
+		hidden, aux := m.Forward(b, cache.Layers(caches))
 		logits := m.Unembed(hidden)
 		width = logits.Dim(logits.NumDims() - 1)
-		for _, c := range caches {
-			if c != nil {
-				c.Free()
-			}
+		if tokens <= 0 {
+			return
 		}
+		if len(draftCaches) > 0 {
+			if aux == nil {
+				return
+			}
+			b.Hidden = aux
+			draft.Forward(b, cache.Layers(caches), cache.Layers(draftCaches))
+		}
+		checkpoints := (tokens + prefillSnapshotInterval - 1) / prefillSnapshotInterval
+		for _, c := range caches {
+			bytes, ok := cache.EstimateMemory(c, tokens, checkpoints)
+			if !ok || bytes > math.MaxInt64-fullContextBytes {
+				fullContextBytes = 0
+				return
+			}
+			fullContextBytes += bytes
+		}
+		if fullContextBytes == 0 {
+			return
+		}
+		// Scoring keeps the target's hidden outputs and briefly holds both
+		// sides of a growing concatenation. It does not run the drafter.
+		hiddenBytes := int64(hidden.NumBytes())
+		if hiddenBytes > (math.MaxInt64-fullContextBytes)/int64(tokens)/2 {
+			fullContextBytes = 0
+			return
+		}
+		scoreBytes := fullContextBytes + 2*hiddenBytes*int64(tokens)
+		for _, c := range draftCaches {
+			bytes, ok := cache.EstimateMemory(c, tokens, checkpoints)
+			if !ok || bytes > math.MaxInt64-fullContextBytes {
+				fullContextBytes = 0
+				return
+			}
+			fullContextBytes += bytes
+		}
+		fullContextBytes = max(fullContextBytes, scoreBytes)
 	})
-	return width
+	return width, fullContextBytes
 }
 
 func configureWiredMemory() {
@@ -530,52 +650,12 @@ func loadTensorsFromManifest(root *model.Root, skippedTensors []string) (map[str
 func (r *Runner) Run(host, port string, mux http.Handler) error {
 	g, ctx := errgroup.WithContext(context.Background())
 
-	g.Go(func() error {
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case request := <-r.Requests:
-				err := r.runRequest(request)
-				if err != nil {
-					slog.Info("Request terminated", "error", err)
-					var statusErr api.StatusError
-					if !errors.As(err, &statusErr) {
-						statusErr = api.StatusError{
-							StatusCode:   http.StatusInternalServerError,
-							ErrorMessage: err.Error(),
-						}
-					}
-					select {
-					case request.Responses <- CompletionResponse{Error: &statusErr}:
-					case <-request.Ctx.Done():
-					}
-				}
-
-				close(request.Responses)
-
-				// Report first, stop second. The caller gets a StatusError
-				// describing the failure; only then does the runner exit, so
-				// the scheduler reloads a clean one rather than this process
-				// continuing on MLX state a failed evaluation abandoned.
-				var fatal fatalRunnerError
-				if errors.As(err, &fatal) {
-					return err
-				}
-			case erequest := <-r.EmbedRequests:
-				run := func() error { return r.runEmbed(erequest.Ctx, erequest) }
-				var err error
-				if r.mlxThread == nil {
-					err = run()
-				} else {
-					err = r.mlxThread.Do(erequest.Ctx, run)
-				}
-				if err != nil {
-					slog.Info("Embedding request terminated", "error", err)
-				}
-			}
-		}
-	})
+	// Report first, stop second (fork): runBatchRequests recovers an MLX
+	// evaluation failure, reports it to every admitted caller and returns it as
+	// a fatalRunnerError. Returning it here cancels ctx, which stops the HTTP
+	// server below, so the scheduler reloads a clean runner rather than this
+	// process continuing on MLX state a failed evaluation abandoned.
+	g.Go(func() error { return r.runBatchRequests(ctx) })
 
 	srv := &http.Server{Addr: net.JoinHostPort(host, port), Handler: mux}
 
@@ -602,24 +682,18 @@ func (r *Runner) Run(host, port string, mux http.Handler) error {
 
 // fatalRunnerError marks a failure the runner must not continue past. MLX
 // treats a failed graph evaluation as unrecoverable and mlxthread re-panics it
-// onto this goroutine deliberately; recovering lets the caller be told what
-// happened instead of reading a stack from a dead subprocess, but the runner
-// still stops afterwards rather than serving on state MLX has abandoned.
+// onto the scheduler goroutine deliberately; recovering lets the callers be
+// told what happened instead of reading a stack from a dead subprocess, but the
+// runner still stops afterwards rather than serving on state MLX has abandoned.
 type fatalRunnerError struct{ err error }
 
 func (e fatalRunnerError) Error() string { return e.err.Error() }
 func (e fatalRunnerError) Unwrap() error { return e.err }
 
-// recoverRequest converts a panic raised while evaluating a request into an
-// error, so the existing error path in Run reports it as a StatusError to the
-// client. Allocation failures get the one thing a stack trace cannot give the
+// fatalFromPanic converts a recovered panic value into the error reported to
+// callers. Allocation failures get the one thing a stack trace cannot give the
 // operator: what to change.
-func recoverRequest(err *error) {
-	v := recover()
-	if v == nil {
-		return
-	}
-
+func fatalFromPanic(v any) fatalRunnerError {
 	msg := fmt.Sprint(v)
 	wrapped := fmt.Errorf("mlx runner aborted: %s", msg)
 	if strings.Contains(msg, "out of memory") {
@@ -628,18 +702,13 @@ func recoverRequest(err *error) {
 	}
 	slog.Error("Recovered a panic while evaluating a request; stopping the runner",
 		"error", msg)
-	*err = fatalRunnerError{err: wrapped}
+	return fatalRunnerError{err: wrapped}
 }
 
-func (r *Runner) runRequest(request Request) (err error) {
-	defer recoverRequest(&err)
-
-	defer request.Grammar.close()
-	if r.mlxThread == nil {
-		return request.Pipeline(request.Ctx, request)
+// recoverRequest converts a panic raised while evaluating into an error. It
+// must be called directly by a deferred function.
+func recoverRequest(err *error) {
+	if v := recover(); v != nil {
+		*err = fatalFromPanic(v)
 	}
-
-	return r.mlxThread.Do(request.Ctx, func() error {
-		return request.Pipeline(request.Ctx, request)
-	})
 }

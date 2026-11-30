@@ -34,7 +34,10 @@ func Execute(args []string) error {
 	flagSet := flag.NewFlagSet("mlxrunner", flag.ExitOnError)
 	flagSet.StringVar(&modelName, "model", "", "Model name")
 	flagSet.IntVar(&port, "port", 0, "Port to listen on")
-	flagSet.IntVar(&ctxSize, "ctx-size", 0, "Context length to enforce (an explicit num_ctx); 0 serves the model's maximum")
+	// An explicit num_ctx (0 for the automatic rung). The fork enforces it as the
+	// served window (ADR 0050); upstream also reads it as the per-slot context
+	// for automatic parallelism.
+	flagSet.IntVar(&ctxSize, "ctx-size", 0, "Context length to enforce (an explicit num_ctx), also the per-slot size for automatic parallelism; 0 serves the model's maximum")
 	_ = flagSet.Bool("verbose", false, "Enable debug logging")
 	flagSet.Parse(args)
 
@@ -65,10 +68,11 @@ func Execute(args []string) error {
 	defer cancelRunner()
 
 	runner := Runner{
-		Requests:      make(chan Request),
-		EmbedRequests: make(chan EmbeddingRequest),
-		mlxThread:     worker,
-		numCtx:        ctxSize,
+		parallelContext: ctxSize,
+		parallel:        int(envconfig.NumParallel()),
+		Requests:        make(chan queuedRequest),
+		mlxThread:       worker,
+		numCtx:          ctxSize,
 	}
 
 	if err := worker.Do(context.Background(), func() error {
@@ -131,12 +135,20 @@ func Execute(args []string) error {
 		}
 	})
 
+	admission := make(chan struct{}, runner.parallel+int(envconfig.MaxQueue()))
 	mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
-		if runner.Tokenizer == nil {
+		if runner.Sampler == nil {
 			http.Error(w, "this model does not support text generation", http.StatusBadRequest)
 			return
 		}
-		request := Request{Responses: make(chan CompletionResponse)}
+		select {
+		case admission <- struct{}{}:
+			defer func() { <-admission }()
+		default:
+			http.Error(w, "runner queue is full", http.StatusServiceUnavailable)
+			return
+		}
+		request := request{Responses: make(chan CompletionResponse, 8)}
 
 		if err := json.NewDecoder(r.Body).Decode(&request.CompletionRequest); err != nil {
 			slog.Error("Failed to decode request", "error", err)
@@ -144,7 +156,6 @@ func Execute(args []string) error {
 			return
 		}
 
-		request.Pipeline = runner.TextGenerationPipeline
 		request.SamplerOpts = sample.Options{
 			Temperature:      request.Options.Temperature,
 			TopP:             request.Options.TopP,
