@@ -24,16 +24,31 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   KV edits, tensor renames, skip-prefix tracking, tensor load operations, and
   small tensor repacking primitives.
 - `001-llama-cpp-hooks.patch` - small additive call-site edits in llama.cpp files.
-  It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/clip.cpp`.
+  It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/mtmd-model.cpp`
+  (the file upstream refactored and renamed from `tools/mtmd/clip.cpp`, first
+  seen at b12257, upstream #31865).
+
+  **Re-cut for the mtmd refactor (b12734, the v0.40.19 fold).** llama.cpp
+  `7d7f02875` (#31865, first in b12211) removed `clip.cpp`, `clip.h` and
+  `clip-model.h` and moved their code into `mtmd-model.cpp`/`.h` (hparams and
+  loading), `mtmd-graph.cpp` (graph helpers) and `mtmd-subcontext.cpp`
+  (backends and scheduler); `clip_hparams` is now `mtmd_hparams` and
+  `clip_image_size` is `mtmd_image_size`. The changed lines are the b12177
+  cut's, moved to the new files; the notes on each patch say where.
 - `002-llama-cpp-nemotron-dynres.patch` - switches the nemotron_v2_vl projector
   from a fixed 512x512 canvas (256 tokens/image) to native-aspect dynamic
   resolution (256..3328 tokens, `<img>`/`</img>` markers, interpolated position
   embeddings). Fork-carried port of llama.cpp PR #23638; see
   `docs/maxusai/nemotron-dynres-patch.md`.
+  **Re-cut for b12734:** the token limits sit in `mtmd-model.cpp`'s
+  NEMOTRON_V2_VL hparams branch, and the preprocessor line in `mtmd.cpp` passes
+  `models.v.get()` where it passed `ctx_v`. The graph hunk in
+  `models/nemotron-v2-vl.cpp` is unchanged.
 - `004-llama-cpp-gemma4-budget-fill.patch` - gemma4/gemma4u reference sizing:
   scale every image (up or down) so the 48-aligned patch grid fills the token
   budget, snapped down to Gemma 4's supported ladder (70/140/280/560/1120), and
-  resize directly (`PAD_NONE`) instead of letterboxing. Off-ladder grids
+  resize directly (`PAD_NONE`) instead of letterboxing (upstream's own setting
+  since `7bd180830`, b12021). Off-ladder grids
   measurably break `box_2d` vertical grounding; see
   `docs/maxusai/gemma4-bbox-investigation-findings.md`. Makes
   `--image-min-tokens` a no-op for gemma4.
@@ -45,6 +60,14 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   budget-fill branch now sits in `get_target_size()`, so every caller of the
   dyn_size target size, not only `preprocess`, sees the gemma4 grid. The
   changed lines are otherwise those of the b11669 cut.
+
+  **Re-cut for b12734 (the v0.40.19 fold).** The `image_budget_fill` field is
+  in `mtmd_hparams` (`mtmd-model.h`), the opt-in in `mtmd-model.cpp`'s
+  GEMMA4V/GEMMA4UV branch, and `calc_size_budget_fill` takes and returns
+  `mtmd_image_size`. The patch no longer sets `image_resize_pad = PAD_NONE`:
+  upstream `7bd180830` (#30922, b12021) sets it in the same branch, so the line
+  had been a duplicate assignment since the v0.40.16 fold. The sizing logic is
+  unchanged.
 
   **Upstream converging on 70/1120 is not redundancy (checked 2026-09-18, at
   b10864).** llama.cpp moved its own gemma4 defaults from
@@ -93,6 +116,10 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   32k/49k/60k, and non-finite counts are logged. **Inert unless the variable is
   set** - the eval callback is not even registered otherwise, so a normal build
   and a normal run are unchanged.
+  **Re-cut for b12734:** the clip scheduler is now built in
+  `mtmd_backends`' constructor (`mtmd-subcontext.cpp`), so the meter registers
+  there. When the variable is unset, a caller's `cb_eval` is registered exactly
+  as upstream does.
 
 - `802-lm-node-stats-meter.patch` - **the language-model twin of 801**, same
   band, same fields, so one differ reads both captures. Gated on
@@ -344,9 +371,9 @@ The layer runs at a small set of loader hook points:
    evicted when the next tensor's first range arrives) and serves each
    requested (offset, size) range from it, so quantize memory stays at one
    op tensor, matching the whole-tensor `load_data_for` read it replaced.
-4. `mtmd/clip` constructor: `translate_clip_metadata` rewrites a clip-facing
+4. `mtmd/mtmd-model` loader constructor: `translate_clip_metadata` rewrites a clip-facing
    view of monolithic GGUFs into the mmproj form expected by llama.cpp.
-5. `mtmd/clip` tensor load loop: `maybe_load_tensor` applies clip-side load
+5. `mtmd/mtmd-model` tensor load loop: `maybe_load_tensor` applies clip-side load
    operations, such as F16 to F32 promotion, QKV merge, tensor repack, tensor
    split, or zero-fill.
 
@@ -408,10 +435,11 @@ fixed set of files:
 
 | Patch | Files |
 |---|---|
-| `001-llama-cpp-hooks.patch` | `src/llama-model-loader.cpp`, `tools/mtmd/clip.cpp` |
-| `002-llama-cpp-nemotron-dynres.patch` | `tools/mtmd/clip.cpp`, `tools/mtmd/models/nemotron-v2-vl.cpp`, `tools/mtmd/mtmd.cpp` |
+| `001-llama-cpp-hooks.patch` | `src/llama-model-loader.cpp`, `tools/mtmd/mtmd-model.cpp` |
+| `002-llama-cpp-nemotron-dynres.patch` | `tools/mtmd/mtmd-model.cpp`, `tools/mtmd/models/nemotron-v2-vl.cpp`, `tools/mtmd/mtmd.cpp` |
 | `models/003-llama-cpp-laguna-metal.patch` | `src/models/laguna.cpp` |
-| `004-llama-cpp-gemma4-budget-fill.patch` | `tools/mtmd/clip-model.h`, `tools/mtmd/clip.cpp`, `tools/mtmd/mtmd-image.cpp` |
+| `004-llama-cpp-gemma4-budget-fill.patch` | `tools/mtmd/mtmd-model.h`, `tools/mtmd/mtmd-model.cpp`, `tools/mtmd/mtmd-image.cpp` |
+| `801-clip-node-stats-meter.patch` | `tools/mtmd/mtmd-subcontext.cpp` |
 | `002-metal-unary-cast-constexpr.patch` (upstream's, 04088e7c9; sorts after the fork's 002) | `ggml/src/ggml-metal/kernels/unary.metal` |
 | `005-llama-cpp-dynres-pinned-overshoot.patch` | `tools/mtmd/mtmd-image.cpp` |
 | `903-fix-mmq-ids-padding.patch` | `ggml/src/ggml-cuda/mmq.cu`, `ggml/src/ggml-cuda/mmq.cuh` |
@@ -434,7 +462,7 @@ cut against the tree its predecessors produced — 004 and 005 both touch
 git apply --3way /path/to/ollama/llama/compat/004-llama-cpp-gemma4-budget-fill.patch
 # resolve any conflicts, then re-cut from the commit:
 git commit -am 004
-git diff HEAD~1 HEAD -- tools/mtmd/clip-model.h tools/mtmd/clip.cpp tools/mtmd/mtmd-image.cpp \
+git diff HEAD~1 HEAD -- tools/mtmd/mtmd-model.h tools/mtmd/mtmd-model.cpp tools/mtmd/mtmd-image.cpp \
     > /path/to/ollama/llama/compat/004-llama-cpp-gemma4-budget-fill.patch
 ```
 
@@ -533,15 +561,15 @@ and do not:
   (`FETCHCONTENT_QUIET`), so `apply-git-patches.cmake`'s
   `"llama/compat: applied <file>"` lines appear in **no** Docker build log, for
   any patch. Grepping for them returns zero on a healthy build too.
-- **`/usr/lib/ollama/llama-server`.** It does not carry `clip.cpp`. Two builds
-  differing only in a `clip.cpp` patch ship byte-identical `llama-server`
-  binaries.
+- **`/usr/lib/ollama/llama-server`.** It does not carry the mtmd sources
+  (`clip.cpp` before b12211). Two builds differing only in an mtmd patch ship
+  byte-identical `llama-server` binaries.
 
 **Hash the artifact that carries the patched translation unit:**
 
 | patched source | artifact to hash |
 |---|---|
-| `tools/mtmd/clip.cpp` (001, 002, 004, 005, 801, 905) | `/usr/lib/ollama/libmtmd.so*` |
+| `tools/mtmd/mtmd-*.cpp`, `mtmd.cpp`, `models/*.cpp` (001, 002, 004, 005, 801; `clip.cpp` before b12211) | `/usr/lib/ollama/libmtmd.so*` |
 | `src/llama-context.cpp` (802) | `/usr/lib/ollama/libllama.so*` — **not** `libmtmd.so`, and not `llama-server` |
 | `ggml/src/ggml-cuda/*` (903, 906) | `/usr/lib/ollama/rocm_v7_2/libggml-hip.so`, or the CUDA equivalent |
 | `ggml/src/ggml.c` (907) | `/usr/lib/ollama/libggml-base.so*` |
