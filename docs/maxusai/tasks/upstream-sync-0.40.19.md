@@ -18,17 +18,17 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
     (a5864fcb3); disabled thinking maps to the model's lowest level (563261918);
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-01)
+## Status (2026-12-02)
 
 | gate | state |
 |---|---|
 | 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX: the ported scheduler tests and `TestGenerationOutputStopAndMetrics` must run on the CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since 44fe6bd8e` resolves every reference |
 | no-GPU harness gates | **green**: `test_verdicts.py`, `test_summarizers.py`, `test_rescore.py` (1 skipped), `test_mlx_test_gate.py`, `test_check_source_paths.py` |
-| 3, the patch series | **open**: 001 (upstream's), 005, 802, 805 and 903 apply to a fresh b12734; **002, 004 and 801 do not** (below) |
-| 4, image | not built |
-| 5, preflight | not run |
-| 6, campaigns | not run |
+| 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`); **guard-page gate running** (`tasks/mmq-0419-gate.sh`) |
+| 4, image | building: `maxusai/ollama:sync-0.40.19-fold` at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd` |
+| 5, preflight | queued behind the build (`tasks/canary-0419.sh`, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`) |
+| 6, campaigns | queued behind the canary (`tasks/gate6-0419.sh`): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production |
 
 ## Native inputs
 
@@ -64,8 +64,32 @@ Plain `git apply`, in order, on a fresh b12734 checkout:
 | 801 clip node meter | **fails**: `clip.cpp` (gone) |
 | 802 LM node meter, 805 FA force-tile, 903 MMQ padding guard | apply |
 
-The three failing patches are about 130 changed lines of the fork's vision core. They need a hand re-cut onto the
-renamed files. 903 applying is not enough: its compile and guard-page gates run again at b12734.
+The three failing patches are about 130 changed lines of the fork's vision core, re-cut by hand (`a5869c651`):
+
+| patch | b12177 site | b12734 site |
+|---|---|---|
+| 002 | `clip.cpp` loader case; `mtmd.cpp` preprocessor case (`ctx_v`) | `mtmd-model.cpp`; `mtmd.cpp` (`models.v.get()`); `models/nemotron-v2-vl.cpp` unchanged |
+| 004 | `clip-model.h` field; `clip.cpp` gemma4 case; `mtmd-image.cpp` | `mtmd-model.h`; `mtmd-model.cpp`; `mtmd-image.cpp` (`clip_image_size` → `mtmd_image_size`) |
+| 801 | `clip_ctx` constructor (`ctx_params.cb_eval`) | `mtmd_backends` constructor in `mtmd-subcontext.cpp` (`cb_eval`), one scheduler shared by vision and audio, as each `clip_ctx` had its own before |
+
+- **Equivalence:** with those renames, the file order `git diff` sorts into, and 801's indent normalised, each re-cut's
+  `+`/`-` lines equal the b12177 cut's.
+- **Applies and builds:** the full series (001, 002, 004, 005, 801, 802, 805, 903) applies in order with plain
+  `git apply` to a fresh `git archive b12734` tree, and a CPU build of libmtmd and libllama with it succeeds (001's
+  hooks need the compat headers on the include path, as Ollama's CMake adds them).
+- **002 still needed.** b12734 gives its own `PROJECTOR_TYPE_NEMOTRON_OMNI` a native dynamic-resolution path, but the
+  compat layer maps Ollama's `nemotron_h_omni` GGUFs onto `nemotron_v2_vl` (`llama-ollama-compat.cpp`), which upstream
+  still serves at a fixed 512x512. A lead for retiring 002: map onto `nemotron_omni` instead, and measure.
+
+**903 at b12734.** The padding still feeds every `src1` allocation in `ggml_cuda_mul_mat_q`, now including
+0d69255c5's fused NVFP4 weight scale without gate/up (the fusion args carry the scale, `gate` is null).
+- **Compile gate** (`tasks/mmq-compile-0419.sh`, GPU-free, CUDA 13.0): sm_75 and sm_120a compile clean; the
+  mutation fails both builds on the static_assert in all 10 tables, still every `mmq-config-*.cuh` b12734 has
+  (CDNA1's stream-k-free config, 6970118ef, sits in `mmq-config-cdna.cuh`).
+- **Guard-page gate** (`tasks/mmq-0419-gate.sh`, `mmq-rules-gpu-0419.sh`, `mmq-variant-0419.py`): v0.40.16's, with
+  PREC re-anchored (upstream keys the fused src1 precision on `fusion`, not `gate`), the fused op's new name
+  (`MUL_MAT_FUSION`), and two sm_120 cases for the fused weight scale (`fs_nvfp4_id150` and its W4A8 twin). All
+  six variant builds (three variants, stock and debug) pass the script's own checks on the tree.
 
 ## The merge
 
@@ -128,8 +152,24 @@ none of the following, so each fork feature moved into the new structure:
 - **903**: compile, mutation and guard-page gates at b12734.
 - **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
 
+## Build stamp
+
+`scripts/env.sh` stamps builds with `git describe --tags --first-parent`. After this merge that returned
+`v0.40.19-1486-g...`: describe stops at 10 candidate tags, and the merge brings in more than ten upstream tags
+(v0.40.17-rc0 to v0.40.19), so upstream's won over the fork's nearer `v0.40.16-dynres` (found with
+`--candidates=50`). Every preflight version pattern would have rejected the image. `f63beddcc` makes `env.sh` and
+`build_darwin.sh` describe with `--match 'v*-dynres*'` first and fall back to any tag; the stamp is now
+`0.40.16-dynres-N-g<sha>`, the convention the canary expects.
+
+## Lost cells
+
+v0.40.16's gate-6 cells (`t0416*`, `l0416*`) and v0.40.13's (`t0413*`, `l0413*`) lived in scratch worktrees that a
+clean-up removed; the vision suite's `scores_*.json` are gitignored. Only the summaries in the two fold records
+remain. So gate 6 re-runs its controls, adds the v0.40.16 fold image as an arm, and copies every cell to
+`preflight-runs/gate6-0419-files` at the end. The GPU-fit helper the gates sourced (`gpu-fit-0350.sh`) was lost the
+same way; `tasks/gpu-fit-0419.sh` replaces it, checked in, its pad calibrated to within 50 MiB of the old values.
+
 ## Open
 
-- Re-cut 002, 004 and 801 onto `mtmd-model.cpp`, `mtmd-model.h`, `mtmd-image.cpp` and `mtmd.cpp`.
 - Run the MLX tests on the CUDA payload (they skip in the Go container).
 - The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
