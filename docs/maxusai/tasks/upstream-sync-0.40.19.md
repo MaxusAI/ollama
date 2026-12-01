@@ -25,7 +25,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 | 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX: the ported scheduler tests and `TestGenerationOutputStopAndMetrics` must run on the CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since 44fe6bd8e` resolves every reference |
 | no-GPU harness gates | **green**: `test_verdicts.py`, `test_summarizers.py`, `test_rescore.py` (1 skipped), `test_mlx_test_gate.py`, `test_check_source_paths.py` |
-| 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`); **guard-page gate running** (`tasks/mmq-0419-gate.sh`) |
+| 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
 | 4, image | building: `maxusai/ollama:sync-0.40.19-fold` at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd` |
 | 5, preflight | queued behind the build (`tasks/canary-0419.sh`, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`) |
 | 6, campaigns | queued behind the canary (`tasks/gate6-0419.sh`): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production |
@@ -91,6 +91,38 @@ The three failing patches are about 130 changed lines of the fork's vision core,
   (`MUL_MAT_FUSION`), and two sm_120 cases for the fused weight scale (`fs_nvfp4_id150` and its W4A8 twin). All
   six variant builds (three variants, stock and debug) pass the script's own checks on the tree.
 
+**903's guard-page gate on b12734** (`tasks/mmq-0419-gate.sh`, run by one driver on 2026-12-02: sm_75 on GPU1, RTX
+2080 Ti, 07:48-08:24; sm_120a on GPU0 08:24-09:12; results `tasks/mmq-successor-results/gate-0419-sm75.tsv` and
+`gate-0419-sm120.tsv`). The variants are v0.40.16's: `pr462` (the branch), `pr462jb` (src1 padded by J_best blocks)
+and `pr462ids0` (no ids_dst padding).
+
+| case | pr462, all modes | jb control, guard:src1 | ids0 control, guard:ids_dst |
+|---|---|---|---|
+| dense321 (sm_75) | pass | **faults 3/3** | n/a (no ids_dst) |
+| ids16 (both) | pass | **faults 3/3** | **faults 3/3** |
+| j100_b0 (sm_120a) | pass | **faults 3/3** | **faults 3/3** |
+| j100_b1 (sm_120a) | pass | **faults 3/3** | **faults 3/3** |
+| fu_dense17 (both) | pass | passes | n/a (no ids_dst) |
+| fu_id17b (both) | pass | passes | **faults 3/3** |
+| fu_id2048 (both) | pass | passes | **faults 3/3** |
+| fu_nvfp4_id150 (sm_120a) | pass | passes | **faults 3/3** |
+| fu_nvfp4_w4a8_id150 (sm_120a) | pass | passes | **faults 3/3** |
+| fs_nvfp4_id150 (sm_120a, new) | pass | passes | **faults 3/3** |
+| fs_nvfp4_w4a8_id150 (sm_120a, new) | pass | passes | **faults 3/3** |
+
+- **`pr462` passes in every case on both GPUs:** 3/3 under the src1 guard, 3/3 under the ids_dst guard and 3/3 on
+  the stock pool, plus 1/1 at exact allocation with 0 memcheck errors. That is 20 case-mode rows on sm_75 and 40 on
+  sm_120a. No GPU process was left behind.
+- **Evidence for src1:** dense321, ids16 and the j100 cases. **Evidence for ids_dst:** every MUL_MAT_ID case,
+  including both new weight-scale cases, so 0d69255c5's path does reach the MMQ allocation 903 pads.
+- The fused src1 rows are not evidence, because their control passes too. At v0.40.16 the fused NVFP4 src1 control
+  faulted 1/3; here it passes 3/3, so it is no evidence either way.
+- The `MMQ_FUSED` debug print confirms that every `fu_` case (three on sm_75, five on sm_120a) reaches the fused MMQ
+  kernel, and that ids16 and the j100 cases do not. It prints `gate != nullptr`, so it reads 0 for the two `fs_`
+  cases by construction; their ids_dst faults are what show they reach MMQ.
+- The gate's summary tables label the first column with v0.40.13's tree name (b11351). That label is a carried
+  string: each run's start line records the tree it actually ran (`6c4139189` on `52f6e0247`).
+
 ## The merge
 
 `git merge v0.40.19` onto `44fe6bd8e`: 16 content conflicts and 3 modify/delete.
@@ -149,7 +181,7 @@ none of the following, so each fork feature moved into the new structure:
   weights only, so the Metal host either pins 1 or measures the new default first.
 - **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first.
 - **gemma4 loops**: the full think-on ladder, for the flash-attention commits.
-- **903**: compile, mutation and guard-page gates at b12734.
+- **903**: compile, mutation and guard-page gates at b12734 (all three done, above).
 - **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
 
 ## Build stamp
