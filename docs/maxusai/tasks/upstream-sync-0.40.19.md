@@ -167,7 +167,8 @@ v0.40.16's gate-6 cells (`t0416*`, `l0416*`) and v0.40.13's (`t0413*`, `l0413*`)
 clean-up removed; the vision suite's `scores_*.json` are gitignored. Only the summaries in the two fold records
 remain. So gate 6 re-runs its controls, adds the v0.40.16 fold image as an arm, and copies every cell to
 `preflight-runs/gate6-0419-files` at the end. The GPU-fit helper the gates sourced (`gpu-fit-0350.sh`) was lost the
-same way; `tasks/gpu-fit-0419.sh` replaces it, checked in, its pad calibrated to within 50 MiB of the old values.
+same way. Its replacement is host tooling, so it lives beside the results on the host's durable disk, not in this
+public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 
 ## Open
 

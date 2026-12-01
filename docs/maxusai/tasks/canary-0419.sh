@@ -2,7 +2,7 @@
 # Gate 5 of the v0.40.19 fold on CUDA (sm_120a), on the maintainer's "continue on your own" of 2026-12-02: new
 # profiles cuda-0-40-19 and mlx-cuda-0-40-19 (rows carried from 0-40-13, the CUDA host's last measured pair, as
 # candidates, then measured), on a production-like canary of the fold image sync-0.40.19-fold. Derived from
-# canary-0416.sh; the GPU-fit helper is now the checked-in gpu-fit-0419.sh.
+# canary-0416.sh; the GPU-fit helper comes from $GPU_FIT (host tooling, not in the repo).
 # Production-like: --gpus all as :11497 (GPU1 is a sm_75 2080 Ti), production's env, one model at a time.
 # Never :11497. GPU0 is shared with production, so each heavy step waits for production to be idle (15 min, nothing
 # loaded; at most 3 h, then GPU0's own fit check alone) and for the model's footprint to fit.
@@ -19,7 +19,8 @@ VOL=ollama_store_8tb; STORE=/mnt/8TB_SN850X_RAID1_BTRFS/opt/ollama/.ollama
 CUR=ollama-canary-0419; PORT=11533
 PTX=/jitcache/mlx-ptx-sm120-fc344c98
 EXP=$R/expectations-0419-$RUN.toml
-. $W/docs/maxusai/tasks/gpu-fit-0419.sh; mkdir -p "$S/jitcache"
+# GPU_FIT: the host's GPU-fit helper (gpu_free, need_for, wait_fit), kept off the public fork, beside the results
+GPU_FIT=${GPU_FIT:-$R/tools/gpu-fit.sh}; . "$GPU_FIT" || { echo "### no GPU-fit helper at $GPU_FIT"; exit 2; }; mkdir -p "$S/jitcache"
 ts() { date '+%F %T'; }
 PROD=$(docker ps --format '{{.Names}}' | grep -E '^ollama-0\.40\.' | head -1)
 prod_idle() { [ "$(docker logs --since 15m "$PROD" 2>&1 | grep -cE '"/api/(generate|chat)"|"/v1/chat')" = 0 ] \

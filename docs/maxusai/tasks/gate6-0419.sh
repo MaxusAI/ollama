@@ -12,14 +12,15 @@
 #    in b12177..b12734.
 # 3. Every score, response and thinking file is copied to $R/gate6-0419-files at the end: the vision-suite writes
 #    them into the (scratch) worktree, which is how v0.40.16's were lost.
-# Derived from gate6-0416.sh (the same cell, restart hook and overhead).
+# Derived from gate6-0416.sh (the same cell, restart hook and overhead). The GPU-fit helper comes from $GPU_FIT.
 set -u
 S=${S:-/mnt/scratch/maxusai-ollama-20261201-fold0419}; R=/mnt/8TB_SN850X_RAID1_BTRFS/preflight-runs
 W=$S/wt; V=$W/docs/maxusai/vision-suite; VOL=ollama_store_8tb
 IMGF=maxusai/ollama:sync-0.40.19-fold; WANTF=${WANTF:?WANTF=the fold image stamp}
 IMGS=maxusai/ollama:sync-0.40.16-fold; WANTS=0.40.13-dynres-8-ga774f7a
 IMGP=maxusai/ollama:v0.40.13-dynres;   WANTP=0.40.13-dynres-0-g85d6368
-. $W/docs/maxusai/tasks/gpu-fit-0419.sh; mkdir -p "$S/jitcache"
+# GPU_FIT: the host's GPU-fit helper (gpu_free, need_for, wait_fit), kept off the public fork, beside the results
+GPU_FIT=${GPU_FIT:-$R/tools/gpu-fit.sh}; . "$GPU_FIT" || { echo "### no GPU-fit helper at $GPU_FIT"; exit 2; }; mkdir -p "$S/jitcache"
 OVERHEAD=8589934592; CPUS=24-31
 PENV=(-e OLLAMA_MLX_DRAFT_UNDER_GRAMMAR=0 -e OLLAMA_KV_CACHE_TYPE=f16 -e OLLAMA_FORMAT_TWO_PASS=1 -e OLLAMA_NOPRUNE=true)
 ts() { date '+%F %T'; }
