@@ -22,7 +22,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 
 | gate | state |
 |---|---|
-| 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX: the ported scheduler tests and `TestGenerationOutputStopAndMetrics` must run on the CUDA payload |
+| 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX. **On the CUDA payload** (below) the ten tests over the ported runner pass, vision goldens included; nine other tests fail on CUDA and their attribution control is queued |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since 44fe6bd8e` resolves every reference |
 | no-GPU harness gates | **green**: `test_verdicts.py`, `test_summarizers.py`, `test_rescore.py` (1 skipped), `test_mlx_test_gate.py`, `test_check_source_paths.py` |
 | 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
@@ -169,6 +169,45 @@ none of the following, so each fork feature moved into the new structure:
   fork's floor that is zero, and a causal case keeps upstream's partial reuse. `TestGenerationOutputStopAndMetrics`
   is new. The vision e2e test queues through the scheduler.
 
+## MLX tests on the CUDA payload
+
+`tasks/mlxtest-0419.sh`: `go test -v ./mlx/... ./mlxrunner/...` in `golang:1.26` on GPU0 (RTX PRO 6000, sm_120),
+against the fold image's own MLX payload, with the store mounted read-only and `OLLAMA_VISION_E2E=1`.
+
+- **The first run (14:21) was vacuous:** 39 packages ok, 0 failures, 1041 skips. `libmlx.so` finds cuBLAS, NVRTC
+  and nvJitLink through its RPATH `$ORIGIN/../cuda_v13`, and only `mlx_cuda_v13` had been extracted, so MLX never
+  loaded. The script now extracts both directories, checks `libmlx.so`'s dependencies before `go test`, and fails
+  (rc 4) when MLX did not load or a ported test, or any of its subtests, did not pass (`306ad6a54`). Its
+  `TestGenerationOutputStopAndMetrics` had printed PASS in that run with all three subtests skipped.
+- **The second run (14:23-14:33) loaded MLX** (0 load failures): 2376 tests passed, 23 failed, 96 skipped. The 96
+  skips need Metal (or an Apple GPU, Metal tensor ops, Metal allocation accounting), a local checkpoint, or an
+  environment variable.
+- **The port passes.** All ten tests that exercise the ported runner pass with no skipped subtest:
+  `TestSchedulerRecoversPanic`, `TestSchedulerRecoversNonMemoryPanic`, `TestSchedulerCancellationIsNotFatal`,
+  `TestReportFatalDeliversToAdmittedCallers`, `TestSchedulerReportsFirstPanicThroughGuard`,
+  `TestSchedulerReportsFirstPanicThroughMLXThread`, `TestGenerationOutputStopAndMetrics`,
+  `TestSharedPrefixMediaIdentity`, `TestVisionEndToEnd` and `TestVisionGoldenParity` (gemma4:12b-nvfp4 against its
+  goldens).
+- **Nine tests fail (23 counting subtests), in seven packages:**
+
+| package | test | failure |
+|---|---|---|
+| `mlx` | `TestMamba2ScanSoftplusExtremes` | state 32, dt=-20: output and state 0 where the reference is 6.6e-8 and 2.1e-9; dt=100: NaN where it is 3200 and 100 |
+| `mlxrunner` | `TestDecodeBlockDraft` | `decode: context deadline exceeded` (the decode driver's 5 s deadline; the test took 90 s) |
+| `mlxrunner/cache` | `TestOrderedWindowAppendsInPlace` | write 3 of 3 rows allocated 4325384 bytes against a 4194304-byte window |
+| `mlxrunner/model/dflash` | `TestConvolutionOracle` | BF16 at every length: -0.14941406 where the oracle gives -0.1484375 (one BF16 ulp) |
+| `mlxrunner/model/dflash` | `TestConvolutionCompiledMatchesEager` | compiled differs from eager at lengths 1, 7, 8, 15, 16, 32 |
+| `mlxrunner/model/inkling2` | `TestDraftCompiledStepsMatchEager` | states 1 and 2 differ from the eager ops |
+| `mlxrunner/model/laya` | `TestBatchMatchesIndividualDecisions` | batched score 0.72826624 against 0.72820807 individually |
+| `mlxrunner/model/lfm3/lfm3audio` | `TestEncoderBlocksMatchWhole` | max diff 1.4e-4 to 4.9e-4 |
+
+  Against upstream v0.40.19 the fork changes none of the code under these tests except `dflash.go`'s global-scale
+  identity (ADR 0039, not used by the convolution) and, under `TestDecodeBlockDraft`, the speculation cap
+  (`draft_num_predict`). Most read as upstream tests tuned on Metal meeting CUDA's numerics, and the deadline as a
+  cold kernel cache against a 5 s budget, but neither is shown yet. **Attribution control queued**
+  (`mlxctl-0419.sh`, kept with the fold's scratch tools): the same tests three times each on upstream's v0.40.19
+  tree and on the fold, same payload, GPU and now-warm kernel cache, between the canary and gate 6.
+
 ## What the gates must re-measure
 
 - **The MLX runner port, on both MLX hosts.** Every row in the table above is new code on a new scheduler. The
@@ -204,5 +243,5 @@ public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 
 ## Open
 
-- Run the MLX tests on the CUDA payload (they skip in the Go container).
+- Attribute the nine MLX test failures on CUDA (control queued, above).
 - The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
