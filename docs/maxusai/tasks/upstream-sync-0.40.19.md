@@ -253,7 +253,26 @@ public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 - **Every model finishes all 27 cases** with `stop` and valid JSON.
 - **The qwen3.8 cell count.** qwen3.8 compares 1004 cells, not 1005. Its `multi_3img` q4 box comes back in the pixel
   frame, so the scorer records no `q4_bbox_space` field for it.
-- **Think-on:** running. Its cells (`r0419on_`) are compared with v0.40.16's (`r0416on_`).
+- **Think-on.** The cells (`r0419on_`) are compared with v0.40.16's (`r0416on_`). Both arms use the #477
+  protocol: a ladder from 8192 to 65536, with a cold server for each model and rung, in production's environment.
+
+| model | sampling | cells that differ | quality: fold : v0.40.16 : neutral | not converged: v0.40.16 → fold |
+|---|---|---|---|---|
+| nemotron3 | sampled (no card), so read it as a rate | 198 of 1016 | 23 : 41 : 29 | 0 → 0 |
+| gemma4:31b | greedy (card) | 63 of 1012 | 0 : 2 : 0 | 0 → 0 |
+| qwen3.8 | sampled (no card) | 118 of 1007 | 14 : 17 : 13 | 0 → 0 |
+| gemma4:26b-a4b | greedy (card) | 120 of 1010 | 2 : 1 : 0 | **1 → 0** |
+
+- **The loop gate passes.** gemma4:26b's `multi_3img_anchored` did not converge at 65536 on v0.40.16. On the fold it
+  finishes: three tests are capped at 16384, one at 32768, and all finish by 65536. No model leaves a test
+  unconverged.
+- **gemma4's quality moves are single greedy cells.**
+  - 26b: `scene_single_pinned` hits 1 → 6 and IoU 0.04 → 0.98; `scene_single_anchored` IoU 0.97 → 0.79.
+  - 31b: two IoU drifts of −0.005.
+- **The sampled models are draws.** nemotron3's earlier fold-to-fold think-on rows were 18 : 56 (v0.40.5),
+  45 : 29 (v0.40.13) and 39 : 30 (v0.40.16), so 23 : 41 lies inside that spread. qwen3.8's 14 : 17 is v0.40.16's
+  14 : 16. In two free-frame cases (`bboxm_free_*`), qwen3.8 now declares and answers in pixel coordinates. Its
+  declared IoU holds there.
 
 ## Open
 
