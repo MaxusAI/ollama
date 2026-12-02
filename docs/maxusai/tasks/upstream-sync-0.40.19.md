@@ -22,7 +22,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 
 | gate | state |
 |---|---|
-| 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX. **On the CUDA payload** (below) the ten tests over the ported runner pass, vision goldens included; nine other tests fail on CUDA and their attribution control is queued |
+| 1, the merge | **done**: `76fbac998`. 19 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (78 packages ok). The MLX tests skip without libmlx, so they say nothing about MLX. **On the CUDA payload** (below) the ten tests over the ported runner pass, vision goldens included; nine other tests fail on CUDA, and fail the same way on upstream's own v0.40.19 tree |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since 44fe6bd8e` resolves every reference |
 | no-GPU harness gates | **green**: `test_verdicts.py`, `test_summarizers.py`, `test_rescore.py` (1 skipped), `test_mlx_test_gate.py`, `test_check_source_paths.py` |
 | 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
@@ -203,10 +203,36 @@ against the fold image's own MLX payload, with the store mounted read-only and `
 
   Against upstream v0.40.19 the fork changes none of the code under these tests except `dflash.go`'s global-scale
   identity (ADR 0039, not used by the convolution) and, under `TestDecodeBlockDraft`, the speculation cap
-  (`draft_num_predict`). Most read as upstream tests tuned on Metal meeting CUDA's numerics, and the deadline as a
-  cold kernel cache against a 5 s budget, but neither is shown yet. **Attribution control queued**
-  (`mlxctl-0419.sh`, kept with the fold's scratch tools): the same tests three times each on upstream's v0.40.19
-  tree and on the fold, same payload, GPU and now-warm kernel cache, between the canary and gate 6.
+  (`draft_num_predict`).
+
+**None of the nine is the fold's.** The attribution control (2026-12-02 16:12-16:23, GPU0, after the canary) ran the
+failing tests three times each on upstream's own v0.40.19 tree (`8ae8acb81`) and on the fold (`11f62cd6a`), in one
+container with the same payload, GPU, kernel cache and environment as the run above, upstream first in each round.
+MLX loaded in every run, and the positive control in the `mlx` package passed every time on both trees.
+
+| test | upstream v0.40.19 | fold |
+|---|---|---|
+| `TestMamba2ScanSoftplusExtremes` | FAIL 3 | FAIL 3 |
+| `TestConvolutionOracle` | FAIL 3 | FAIL 3 |
+| `TestConvolutionCompiledMatchesEager` | FAIL 3 | FAIL 3 |
+| `TestDraftCompiledStepsMatchEager` | FAIL 3 | FAIL 3 |
+| `TestBatchMatchesIndividualDecisions` | FAIL 3 | FAIL 3 |
+| `TestEncoderBlocksMatchWhole` | FAIL 3 | FAIL 3 |
+| `TestDecodeBlockDraft` | FAIL 1, PASS 2 | FAIL 1, PASS 2 |
+| `TestOrderedWindowAppendsInPlace` | FAIL 2, PASS 1 | FAIL 1, PASS 2 |
+| `TestFastGatedDeltaUpdateMatchesGraph` (positive control) | PASS 3 | PASS 3 |
+
+- **Six fail every time on both trees, with byte-identical assertion lines** (sorted and deduplicated per package,
+  the two trees' sets hash the same). They are upstream's tests meeting CUDA's numerics: one BF16 ulp in the
+  convolution oracle, compiled against eager, batched against individual rows, encoder blocks against the whole,
+  and the Mamba2 scan's softplus at its extremes (0 and NaN where the reference is finite).
+- **`TestDecodeBlockDraft` fails only on a tree's first run.** Each tree missed the decode driver's 5 s deadline in
+  round 1 (upstream 11 s, the fold 104 s: the fold compiles its own fused global-scale kernels, ADR 0039) and passed
+  in 3-4 s in rounds 2 and 3. It is a cold kernel cache against a 5 s budget, not the speculation cap.
+- **`TestOrderedWindowAppendsInPlace` is flaky on both trees:** each failure reports the same 4325384-byte
+  allocation against a 4194304-byte window, at a different write each time.
+
+Results and logs: `preflight-runs/mlxtest-0419/` on the CUDA host's mirror (not in this repo).
 
 ## What the gates must re-measure
 
@@ -243,5 +269,6 @@ public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 
 ## Open
 
-- Attribute the nine MLX test failures on CUDA (control queued, above).
+- Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). They are upstream's to fix;
+  nothing in the fold changes them, and none touches the code the fork carries.
 - The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
