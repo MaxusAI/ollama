@@ -28,7 +28,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 | 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
 | 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.19-fold` (`c3bd9bf9f7c8`), 2026-12-02 07:50-14:18 at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd`; `llama-server --version` reports `52f6e0247`. The build ran cold (6 h 28 min): the BuildKit cache the v0.40.16 build used was moved off this host's build disk. 350 GB were left free on it afterwards |
 | 5, preflight | **CUDA: passes** (canary `ollama-canary-0419`, 2026-12-02 14:46 to 16:12, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`): all six ladders, three on llama.cpp and three on MLX, measure field for field what v0.40.13's canary did, so the carried rows hold; gemma4's 004 budget fill gives 1102 tokens at every size on both engines. Preflight CUDA PASS=20 SKIP=9, `mlx-cuda` PASS=11 SKIP=18, both rc=0 and as at v0.40.13 and v0.40.16. 0 `cudaMemcpy` errors, 0 OOMs, no panic in the runner log; the ported idle `memory peak/held` line logs from the new scheduler. The canary ran after the MLX tests, not beside them, on GPU0 |
-| 6, campaigns | **running** (`tasks/gate6-0419.sh`): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control |
+| 6, campaigns | **running** (`tasks/gate6-0419.sh`): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control. **Think-off done** (below). **Think-on, 26b-a4b done: the loop gate passes**, 2 tests not converged at 131072 against production's 3, and fold : production 1 : 0 on the tests both finished. 31b is running |
 
 ## Native inputs
 
@@ -272,6 +272,47 @@ Moves come from `cmp_scored.py`, printed as the first arm's : the second's, over
   does there.
 - One greedy path per cell: a build's behaviour, not a rate.
 
+## Gate 6: gemma4 think-on (CUDA, 2026-12-02)
+
+The same script and cell, on the full ladder 16384 → 131072, two arms: `l0419f_` (the fold) and `l0419p_`
+(production's image). 26b-a4b: fold 17:37-18:45, production 18:49-20:13. Both served the stamp the script expects,
+launched llama-server at `-b 2048 -ub 2048` on every rung, and errored nowhere.
+
+| arm | 26b-a4b, not converged at 131072 |
+|---|---|
+| fold, b12734 (`l0419f_`) | `multi_3img_anchored`, `bbox_contract_reasoning` |
+| production, b11963 with 908 (`l0419p_`) | `scene_single_anchored`, `multi_3img_anchored`, `bbox_contract_adv_norm1` |
+| v0.40.16's fold, b12177 (`l0416f_`, recorded) | `multi_3img_anchored`, `bbox_contract_adv_real` |
+
+- **The control reproduces.** Production capped the same three tests as at v0.40.16 (`l0416p_`) and v0.40.13
+  (`l0413w_`). Those cells are lost, so the match is in the test names, not the traces.
+- **Every capped test is a repetition loop.** Profiled from the final rung's `think_*.txt` with `loop_detect.py`:
+
+| arm | test | thinking | `dedup_thinking` keeps | `LoopDetector` |
+|---|---|---|---|---|
+| fold | `multi_3img_anchored` | 865,583 chars | 1.5% | silent |
+| fold | `bbox_contract_reasoning` | 230,732 chars | 3.5% | at 9,184 chars, 435-char block ×3 |
+| production | `scene_single_anchored` | 309,491 chars | 2.2% | at 7,648 chars, 499-char block ×3 |
+| production | `multi_3img_anchored` | 703,975 chars | 2.8% | silent |
+| production | `bbox_contract_adv_norm1` | 173,467 chars | 3.9% | at 7,136 chars, 322-char block ×3 |
+
+  `thinking_is_looping` is true for all five. Both `multi_3img_anchored` traces repeat with drifting indentation
+  (the fold's 5,226 lines have 816 distinct raw, 78 once stripped; production's 4,907 have 714 and 147), so the
+  back-to-back check misses them, as it did at v0.40.16.
+- **2 against 3: the loop gate passes**, as at v0.40.16 (history: b11081 1 vs 6 on sm_120, b11669 1 vs 2, b11963
+  3 vs 3, b12177 2 vs 3, b12734 2 vs 3). The set moved, though: b12734 stops looping in `bbox_contract_adv_real`
+  and starts in `bbox_contract_reasoning`, which no recorded arm looped in. Production finishes that test and follows
+  its contract (`norm1000/xyxy`, 6 declared hits, IoU 0.974).
+- **Where only the fold finished**, it answers in `norm1000/xyxy` in both tests. In `scene_single_anchored` it gets
+  6 hits at IoU 0.971. In `bbox_contract_adv_norm1` it declares `norm1` and so drops the contract (0 declared hits),
+  but best-fit and anchor both hit 6 (anchor IoU 0.973).
+- **26b-a4b quality**, on the 23 of 27 tests both sides finished (`cmp_scored.py`, fold : production): **1 : 0**, plus
+  3 label changes (`declared_ref` in three `bboxm_free_*` tests). The one move is `finetext` recall_7px, 3 against 2.
+  v0.40.16's think-on flips are gone. In `bbox_contract`, `scene_single` and `bbox_contract_multi` the fold answers
+  `norm1000/xyxy` with 6 hits at IoU 0.97, as production does. `scene_single_pinned` has 1 hit at IoU 0.04 on both
+  arms, as at v0.40.16.
+- One greedy path per cell: these are the build's behaviour, not rates.
+
 ## What the gates must re-measure
 
 - **The MLX runner port, on both MLX hosts.** Every row in the table above is new code on a new scheduler. The
@@ -283,7 +324,7 @@ Moves come from `cmp_scored.py`, printed as the first arm's : the second's, over
   MLX now picks up to 8 slots from free memory** unless `OLLAMA_NUM_PARALLEL=1` is set. MLX admission prices
   weights only, so the Metal host either pins 1 or measures the new default first.
 - **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first (think-off done, above).
-- **gemma4 loops**: the full think-on ladder, for the flash-attention commits.
+- **gemma4 loops**: the full think-on ladder, for the flash-attention commits (26b-a4b done, above; 31b running).
 - **903**: compile, mutation and guard-page gates at b12734 (all three done, above).
 - **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
 
