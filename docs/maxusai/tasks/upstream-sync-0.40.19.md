@@ -227,8 +227,8 @@ MLX loaded in every run, and the positive control in the `mlx` package passed ev
   convolution oracle, compiled against eager, batched against individual rows, encoder blocks against the whole,
   and the Mamba2 scan's softplus at its extremes (0 and NaN where the reference is finite).
 - **`TestDecodeBlockDraft` fails only on a tree's first run.** Each tree missed the decode driver's 5 s deadline in
-  round 1 (upstream 11 s, the fold 104 s: the fold compiles its own fused global-scale kernels, ADR 0039) and passed
-  in 3-4 s in rounds 2 and 3. It is a cold kernel cache against a 5 s budget, not the speculation cap.
+  round 1 (upstream 11 s, the fold 104 s; why the fold's first run was slower is not measured) and passed in 3-4 s
+  in rounds 2 and 3, as upstream did. It is a first-run cost against a 5 s budget, not the speculation cap.
 - **`TestOrderedWindowAppendsInPlace` is flaky on both trees:** each failure reports the same 4325384-byte
   allocation against a 4194304-byte window, at a different write each time.
 
@@ -269,6 +269,6 @@ public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 
 ## Open
 
-- Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). They are upstream's to fix;
-  nothing in the fold changes them, and none touches the code the fork carries.
+- Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). The fold's
+  own changes do not alter them.
 - The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
