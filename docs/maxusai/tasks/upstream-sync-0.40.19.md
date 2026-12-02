@@ -27,7 +27,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 | no-GPU harness gates | **green**: `test_verdicts.py`, `test_summarizers.py`, `test_rescore.py` (1 skipped), `test_mlx_test_gate.py`, `test_check_source_paths.py` |
 | 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
 | 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.19-fold` (`c3bd9bf9f7c8`), 2026-12-02 07:50-14:18 at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd`; `llama-server --version` reports `52f6e0247`. The build ran cold (6 h 28 min): the BuildKit cache the v0.40.16 build used was moved off this host's build disk. 350 GB were left free on it afterwards |
-| 5, preflight | **CUDA: passes** (canary `ollama-canary-0419`, 2026-12-02 14:46 to 16:12, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`): all six ladders, three on llama.cpp and three on MLX, measure field for field what v0.40.13's canary did, so the carried rows hold; gemma4's 004 budget fill gives 1102 tokens at every size on both engines. Preflight CUDA PASS=20 SKIP=9, `mlx-cuda` PASS=11 SKIP=18, both rc=0 and as at v0.40.13 and v0.40.16. 0 `cudaMemcpy` errors, 0 OOMs, no panic in the runner log; the ported idle `memory peak/held` line logs from the new scheduler. The canary ran after the MLX tests, not beside them, on GPU0 |
+| 5, preflight | **CUDA: passes** (canary `ollama-canary-0419`, 2026-12-02 14:46 to 16:12, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`): all six ladders, three on llama.cpp and three on MLX, measure field for field what v0.40.13's canary did, so the carried rows hold; gemma4's 004 budget fill gives 1102 tokens at every size on both engines. Preflight CUDA PASS=20 SKIP=9, `mlx-cuda` PASS=11 SKIP=18, both rc=0 and as at v0.40.13 and v0.40.16. 0 `cudaMemcpy` errors, 0 OOMs, no panic in the runner log; the ported idle `memory peak/held` line logs from the new scheduler. The canary ran after the MLX tests, not beside them, on GPU0. One of the 9 skips is the qwen2.5vl poison probe (no CUDA profile records one); run separately, it passes, and the stock and f16 controls fail (below) |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0419.sh`, 14:19-20:52): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control. **Think-off done** (below). **Think-on, 26b-a4b done: the loop gate passes**, 2 tests not converged at 131072 against production's 3, and fold : production 1 : 0 on the tests both finished. **31b converged at 16384 in both arms**, fold : production 1 : 0, as at v0.40.16. Gate 6 done 20:52, rc=0 |
 
 ## Native inputs
@@ -322,6 +322,38 @@ The script's summary line printed "1 / 1" NOT CONVERGED lines: it counts ladders
 and thinking file of the run (502) is in `preflight-runs/gate6-0419-files`, and each copy compares equal to its
 source.
 
+## qwen2.5vl fp16 overflow (CUDA, 2026-12-02)
+
+Preflight's `poison_probe` is one of the canary's 9 CUDA skips. No CUDA profile since `cuda-dynres-903` records a
+poison expectation, so every CUDA canary since v0.40.2 has skipped it, while the ROCm profiles carry one per fold.
+For 2cbfc3cf3 (SKU-aware FP16/BF16 accumulation) the check ran on its own instead: `checks.check_poison_probe` on
+`qwen2.5vl:3b-q4_K_M`, three times per arm, each arm a cold container on GPU0 (sm_120) with production's env and
+`OLLAMA_CLIP_NODE_STATS=ffn_down`, 21:03-21:25.
+
+| arm | `GGML_CUDA_CUBLAS_COMPUTE_TYPE` | probe | trigger decode | node meter |
+|---|---|---|---|---|
+| fold | unset: the launcher injects `f32` | **PASS 3/3** | "The image is a black and white checkerboard pattern.", `stop` | clean; `ffn_down-31` peaks at 73,839 |
+| fold | `auto`: no injection, stock b12734's choice | **FAIL 3/3** | `G` until `length` | `ffn_down-31` 2 inf, then `ffn_down` 4,096 NaN |
+| fold | `f16` (positive control) | **FAIL 3/3** | `G` until `length` | identical to `auto` |
+| production | unset | **PASS 3/3** | as the fold, `stop` | clean |
+
+- **The launcher gate is still what closes the class.** b12734 still reads the variable (`ggml-cuda.cu:2151`, at
+  `52f6e0247`), and it is applied after 2cbfc3cf3's precision rules, so `f32` still wins. Without it, stock b12734
+  accumulates the vision tower's f16-weight GEMMs in fp16 on this GPU and overflows exactly as forced f16 does:
+  the same nodes and the same counts. `ffn_down-31` needs 1.13x fp16's 65,504.
+- **What 2cbfc3cf3 does reach.** It sets `prefer_fp32_acc` from the NVML brand (Quadro, Quadro RTX, NVIDIA RTX; GB10
+  always), and GPU0 here reports `NVIDIA RTX` (RTX PRO 6000 Blackwell), so the flag is on for this host. At b12734 it
+  is read in one place, the quantized/F8 branch of `ggml_cuda_mul_mat_cublas` (`ggml-cuda.cu:2131`), where it picks
+  BF16 compute instead of F16. f16 weights keep F16 compute on fast-fp16 hardware, which is why the vision tower
+  still overflows. Its flash-attention edits only rename `DGX_SPARK` to `GB10`. Quantized cuBLAS GEMMs on this host
+  are therefore BF16 at b12734. That is a candidate source of gate 6's think-off moves, but it is not measured.
+- **08f49598c (Qwen-VL needs the 2x2 merge)** leaves the trigger image at 3,100 prompt tokens on every arm,
+  production included.
+- The gate logs nothing at the default log level, so the evidence is behavioural: removing the injection (`auto`)
+  is the only difference between the passing and failing fold arms.
+- Driver `tools/poison-0419.sh` (host tooling, kept on the host); per-arm JSON and runner logs are in
+  `preflight-runs/fold0419-drivers/poison-0419`.
+
 ## What the gates must re-measure
 
 - **The MLX runner port, on both MLX hosts.** Every row in the table above is new code on a new scheduler. The
@@ -335,7 +367,8 @@ source.
 - **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first (think-off done, above).
 - **gemma4 loops**: the full think-on ladder, for the flash-attention commits (done, above: 26b-a4b 2 against 3, 31b converged in both arms).
 - **903**: compile, mutation and guard-page gates at b12734 (all three done, above).
-- **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
+- **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c (CUDA done, above: the launcher gate is still
+  needed at b12734).
 
 ## Build stamp
 
@@ -360,3 +393,6 @@ public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 - Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). The fold's
   own changes do not alter them.
 - The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
+- **CUDA profiles carry no poison expectation**, so the CUDA canary has skipped the qwen2.5vl overflow check since
+  v0.40.2, production's profile included. When `cuda-0-40-19` is committed at deploy, it should carry a
+  `[poison.cuda-0-40-19]` entry citing the measurement above.
