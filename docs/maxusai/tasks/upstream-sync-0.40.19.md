@@ -234,6 +234,44 @@ MLX loaded in every run, and the positive control in the `mlx` package passed ev
 
 Results and logs: `preflight-runs/mlxtest-0419/` on the CUDA host's mirror (not in this repo).
 
+## Gate 6: gemma4 think-off (CUDA, 2026-12-02)
+
+`tasks/gate6-0419.sh`, 16:28-17:34, GPU0: three arms per model, each in the same cold container on port 11587 with
+production's env, one greedy run per cell with `CTX_START=8192 CTX_MAX=65536`. No cell escalated past 8192, none
+errored, and every cell launched llama-server at `-b 2048 -ub 2048`, so the arms share the batch that moves
+gemma4's GGUF output.
+- `t0419f_`: the fold, `0.40.16-dynres-7-gf63bedd` (b12734).
+- `t0419s_`: the v0.40.16 fold image, `0.40.13-dynres-8-ga774f7a` (b12177, what `main` serves on gfx1151 and Metal).
+- `t0419p_`: production's image `v0.40.13-dynres`, `0.40.13-dynres-0-g85d6368` (b11963 with 908).
+
+Moves come from `cmp_scored.py`, printed as the first arm's : the second's, over 27 tests per model.
+
+| model | fold : v0.40.16 image | fold : production | v0.40.16 image : production |
+|---|---|---|---|
+| gemma4:31b | 0 : 2, 1 test | 5 : 3, 4 tests | 5 : 5, 5 tests |
+| gemma4:26b-a4b | 11 : 4, 4 tests | **7 : 0**, 1 test | 4 : 4, 3 tests |
+| gemma4:e4b | 6 : 18, 11 tests | 20 : 19, 16 tests | 34 : 15, 16 tests |
+
+- **The control reproduces.** The v0.40.16 image against production gives what v0.40.16's own gate 6 recorded for
+  the same pair (31b 5 : 5, 26b-a4b 4 : 4, e4b 34 : 15 in 16 tests). Those cells were lost with their scratch
+  directory, so the match is in the generator's counts, not cell by cell.
+- **31b:** b12734 moves nothing that matters. Against the v0.40.16 image the only quality moves are two IoU ticks
+  (0.961 to 0.967, `bbox_contract_anchored_1img`). Against production it keeps v0.40.16's one real difference,
+  908's retirement: in `bbox_contract_perobject` the fold answers y-first (`norm1000/yxyx`, 1 declared hit, IoU
+  0.08) where production keeps 5 at IoU 0.69.
+- **26b-a4b: v0.40.16's y-first flip is gone, and the fold leads production.**
+  - `bboxm_free_noanc_pos`: the v0.40.16 image answered y-first (0 declared hits, IoU 0.04); the fold is back to
+    production's `norm1000/xyxy` (4 hits, IoU 0.68).
+  - `bbox_contract_real_1img`: the fold follows the pixel contract (`real/xyxy`, 6 declared hits, IoU 0.72), where
+    both other arms fall back to `norm1000/xyxy` (1 hit, IoU 0.15).
+  - Against the v0.40.16 image it gives back one label and one best-fit hit in `bbox_contract_perobject` (5 against
+    6 each) and 0.006 IoU in `document_single`.
+- **e4b: b12734 gives back most of b12177's gain; even with production.** e4b moves in 11 to 16 of 27 tests between
+  any two builds, as at v0.40.16. Against the v0.40.16 image the fold loses the contract in `bbox_contract_pinned`
+  and `bbox_contract_real_1img` and answers y-first in `scene_single_anchored` (3 hits against 6), as production
+  does there.
+- One greedy path per cell: a build's behaviour, not a rate.
+
 ## What the gates must re-measure
 
 - **The MLX runner port, on both MLX hosts.** Every row in the table above is new code on a new scheduler. The
@@ -244,7 +282,7 @@ Results and logs: `preflight-runs/mlxtest-0419/` on the CUDA host's mirror (not 
   (`server/sched.go`) and MLX's automatic parallelism is Metal-only (`mlxrunner/parallel.go`). **On Apple Silicon
   MLX now picks up to 8 slots from free memory** unless `OLLAMA_NUM_PARALLEL=1` is set. MLX admission prices
   weights only, so the Metal host either pins 1 or measures the new default first.
-- **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first.
+- **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first (think-off done, above).
 - **gemma4 loops**: the full think-on ladder, for the flash-attention commits.
 - **903**: compile, mutation and guard-page gates at b12734 (all three done, above).
 - **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
