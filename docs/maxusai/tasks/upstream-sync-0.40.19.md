@@ -28,7 +28,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 | 3, the patch series | **re-cut**: `a5869c651`. 002, 004 and 801 moved onto the `mtmd-*` files; normalised for the renames, file order and indent their changed lines equal the b12177 cut. The full series applies in order to a fresh b12734 with plain `git apply`, and libmtmd and libllama build with it (CPU). **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables (`tasks/mmq-compile-0419.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0419-gate.sh`): every pass is backed by a faulting control, and the ids_dst control faults in all four fused NVFP4 cases, including the two new weight-scale cases (below) |
 | 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.19-fold` (`c3bd9bf9f7c8`), 2026-12-02 07:50-14:18 at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd`; `llama-server --version` reports `52f6e0247`. The build ran cold (6 h 28 min): the BuildKit cache the v0.40.16 build used was moved off this host's build disk. 350 GB were left free on it afterwards |
 | 5, preflight | **CUDA: passes** (canary `ollama-canary-0419`, 2026-12-02 14:46 to 16:12, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`): all six ladders, three on llama.cpp and three on MLX, measure field for field what v0.40.13's canary did, so the carried rows hold; gemma4's 004 budget fill gives 1102 tokens at every size on both engines. Preflight CUDA PASS=20 SKIP=9, `mlx-cuda` PASS=11 SKIP=18, both rc=0 and as at v0.40.13 and v0.40.16. 0 `cudaMemcpy` errors, 0 OOMs, no panic in the runner log; the ported idle `memory peak/held` line logs from the new scheduler. The canary ran after the MLX tests, not beside them, on GPU0 |
-| 6, campaigns | **running** (`tasks/gate6-0419.sh`): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control. **Think-off done** (below). **Think-on, 26b-a4b done: the loop gate passes**, 2 tests not converged at 131072 against production's 3, and fold : production 1 : 0 on the tests both finished. 31b is running |
+| 6, campaigns | **CUDA: done** (`tasks/gate6-0419.sh`, 14:19-20:52): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control. **Think-off done** (below). **Think-on, 26b-a4b done: the loop gate passes**, 2 tests not converged at 131072 against production's 3, and fold : production 1 : 0 on the tests both finished. **31b converged at 16384 in both arms**, fold : production 1 : 0, as at v0.40.16. Gate 6 done 20:52, rc=0 |
 
 ## Native inputs
 
@@ -275,7 +275,8 @@ Moves come from `cmp_scored.py`, printed as the first arm's : the second's, over
 ## Gate 6: gemma4 think-on (CUDA, 2026-12-02)
 
 The same script and cell, on the full ladder 16384 → 131072, two arms: `l0419f_` (the fold) and `l0419p_`
-(production's image). 26b-a4b: fold 17:37-18:45, production 18:49-20:13. Both served the stamp the script expects,
+(production's image). 26b-a4b: fold 17:37-18:45, production 18:49-20:13; 31b: fold 20:17-20:32, production
+20:35-20:52. Both served the stamp the script expects,
 launched llama-server at `-b 2048 -ub 2048` on every rung, and errored nowhere.
 
 | arm | 26b-a4b, not converged at 131072 |
@@ -313,6 +314,14 @@ launched llama-server at `-b 2048 -ub 2048` on every rung, and errored nowhere.
   arms, as at v0.40.16.
 - One greedy path per cell: these are the build's behaviour, not rates.
 
+**31b** converged at the first rung (16384) in both arms: all 27 tests scored, every one ended on `stop`. Fold :
+production is **1 : 0** (`document_single` name_bbox IoU 0.753 against 0.707), plus 1 label change
+(`bbox_contract_multi` `declared_ref`). v0.40.16 recorded the same: 1 : 0 in `document_single`, 0.751 against 0.707.
+
+The script's summary line printed "1 / 1" NOT CONVERGED lines: it counts ladders, not tests. Every score, response
+and thinking file of the run (502) is in `preflight-runs/gate6-0419-files`, and each copy compares equal to its
+source.
+
 ## What the gates must re-measure
 
 - **The MLX runner port, on both MLX hosts.** Every row in the table above is new code on a new scheduler. The
@@ -324,7 +333,7 @@ launched llama-server at `-b 2048 -ub 2048` on every rung, and errored nowhere.
   MLX now picks up to 8 slots from free memory** unless `OLLAMA_NUM_PARALLEL=1` is set. MLX admission prices
   weights only, so the Metal host either pins 1 or measures the new default first.
 - **gemma4 GGUF vision**, after the 004 re-cut: scores and goldens, bounding boxes first (think-off done, above).
-- **gemma4 loops**: the full think-on ladder, for the flash-attention commits (26b-a4b done, above; 31b running).
+- **gemma4 loops**: the full think-on ladder, for the flash-attention commits (done, above: 26b-a4b 2 against 3, 31b converged in both arms).
 - **903**: compile, mutation and guard-page gates at b12734 (all three done, above).
 - **qwen2.5vl**: the fp16 overflow repro, for 2cbfc3cf3 and 08f49598c.
 
