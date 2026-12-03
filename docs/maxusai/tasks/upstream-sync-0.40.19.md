@@ -386,7 +386,12 @@ clean-up removed; the vision suite's `scores_*.json` are gitignored. Only the su
 remain. So gate 6 re-runs its controls, adds the v0.40.16 fold image as an arm, and copies every cell to
 `preflight-runs/gate6-0419-files` at the end. The GPU-fit helper the gates sourced (`gpu-fit-0350.sh`) was lost the
 same way. Its replacement is host tooling, so it lives beside the results on the host's durable disk, not in this
-public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
+public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`. After gate 6 the three drivers
+(`canary-0419.sh`, `gate6-0419.sh`, `mlxtest-0419.sh`) stopped writing in the host's values too: the results directory,
+the model-store volume, production's port and container, the gate GPU and CPUs now come from a private env file on the
+host, named by `$GATE_HOST_ENV` (`gate-host.env.example` lists the variables), and `S`, the task directory, is
+required. They ran with the values written in (`7628e8c7b`); put back from the host's file, their commands are the
+same. The earlier folds' scripts keep their literals: they are already public, so moving them would hide nothing.
 
 ## gfx1151 (`amd-server`, 2026-12-02)
 

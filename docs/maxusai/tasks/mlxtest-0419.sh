@@ -10,9 +10,14 @@
 # libmlx.so resolves cuBLAS, NVRTC and nvJitLink through its RPATH $ORIGIN/../cuda_v13 and only mlx_cuda_v13 had been
 # extracted. The payload now carries both directories, side by side as in the image.
 set -u
-S=${S:-/mnt/scratch/maxusai-ollama-20261201-fold0419}; W=$S/wt
+# Host values (results directory, model-store volume, production's port and container, the gate GPU and CPUs) come from
+# a private env file kept on the host, not in this public fork; gate-host.env.example names them.
+GATE_HOST_ENV=${GATE_HOST_ENV:-$HOME/.config/maxusai/gate-host.env}
+. "$GATE_HOST_ENV" || { echo "### no gate host env at $GATE_HOST_ENV"; exit 2; }
+for v in GATE_STORE_VOLUME GATE_GPU; do [ -n "${!v:-}" ] || { echo "### $GATE_HOST_ENV sets no $v"; exit 2; }; done
+S=${S:?S=the fold task directory, holding the worktree at \$S/wt}; W=$S/wt
 IMG=${IMG:-maxusai/ollama:sync-0.40.19-fold}
-PAY=$S/payload-0419; STORE=$(docker volume inspect ollama_store_8tb --format '{{.Options.device}}')/models
+PAY=$S/payload-0419; STORE=$(docker volume inspect "$GATE_STORE_VOLUME" --format '{{.Options.device}}')/models
 LOG=${LOG:-$S/mlxtest-0419.go.log}
 ts() { date '+%F %T'; }
 echo "### MLXTEST-0419 start $(ts) head $(git -C $W rev-parse --short HEAD)"
@@ -28,8 +33,8 @@ mkdir -p "$W/build/lib/ollama"
 ln -sfn /payload/mlx_cuda_v13 "$W/build/lib/ollama/mlx_cuda_v13"
 ln -sfn /payload/mlx_cuda_v13/include "$W/build/lib/ollama/include"
 ln -sfn /payload/cuda_v13 "$W/build/lib/ollama/cuda_v13"
-echo "### GPU0 free $(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader) $(ts)"
-docker run --rm --name mlxtest-0419 --gpus '"device=0"' -u 1000:1000 \
+echo "### GPU$GATE_GPU free $(nvidia-smi -i $GATE_GPU --query-gpu=memory.free --format=csv,noheader) $(ts)"
+docker run --rm --name mlxtest-0419 --gpus "\"device=$GATE_GPU\"" -u 1000:1000 \
   -v "$W:/src:ro" -v "$PAY:/payload:ro" -v "$STORE:/models:ro" -v "$S/jitcache:/jit" \
   -v "$S/gocache:/gocache" -v "$S/gomodcache:/gomodcache" -w /src \
   -e GOCACHE=/gocache -e GOMODCACHE=/gomodcache -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
@@ -53,6 +58,6 @@ for t in TestSchedulerRecoversPanic TestSchedulerRecoversNonMemoryPanic TestSche
 done
 [ $rc = 0 ] && [ "$noload" -gt 0 ] && { echo "### VACUOUS: MLX did not load or a ported test did not pass"; rc=4; }
 echo "### skipped (first 30):"; grep -- '--- SKIP' "$LOG" | sed 's/ (.*//' | head -30
-echo "### leftover: $(docker ps -q --filter name=mlxtest-0419 | wc -l) containers, GPU0 $(nvidia-smi -i 0 --query-gpu=memory.used --format=csv,noheader)"
+echo "### leftover: $(docker ps -q --filter name=mlxtest-0419 | wc -l) containers, GPU$GATE_GPU $(nvidia-smi -i $GATE_GPU --query-gpu=memory.used --format=csv,noheader)"
 echo "### MLXTEST-0419 DONE rc=$rc $(ts)"
 exit $rc
