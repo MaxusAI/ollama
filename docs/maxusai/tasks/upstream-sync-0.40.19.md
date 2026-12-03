@@ -388,6 +388,78 @@ remain. So gate 6 re-runs its controls, adds the v0.40.16 fold image as an arm, 
 same way. Its replacement is host tooling, so it lives beside the results on the host's durable disk, not in this
 public fork; `canary-0419.sh` and `gate6-0419.sh` source it from `$GPU_FIT`.
 
+## gfx1151 (`amd-server`, 2026-12-02)
+
+**The setup.**
+- Image: `maxusai-ollama:0.40.16-dynres-7-gf63bedd-rocm7-gfx1151`, built with `Dockerfile.rocm` on
+  `rocm/dev-ubuntu-24.04:7.2.4-complete` at `f63beddcc`. The later commits are docs and gate scripts.
+- llama-server: commit `52f6e0247`.
+- The canary ran in production's environment: f16 KV, flash attention on, two-pass, and two slots
+  (`OLLAMA_NUM_PARALLEL=2`, set explicitly as production sets it). It served a hard-linked clone of production's
+  store.
+- gfx1151 serves GGUF through llama-server, so the MLX runner port does not run here.
+
+**The results.**
+- **Gate 3, 903 under hipcc at b12734.**
+  - It compiles with no errors.
+  - The padding mutation fails on the guard's `static_assert` in all ten tables, which include the six AMD tables
+    (`rdna3_5` among them). There are no syntax errors.
+  - Restored, it compiles.
+- **Two re-cuts, one behaviour.** The ROCm host re-cut 002, 004 and 801 in parallel (#515, closed as superseded).
+  Applied to a fresh b12734, the two series' trees differ in two places:
+  - 004's duplicate `PAD_NONE` assignment, which upstream `7bd180830` already makes in the same branch;
+  - 801's explicit `#include <string>`.
+
+  Neither difference changes behaviour.
+- **Gate 4.** Compared with the image that carried #515's series under the v0.40.16 Go, 50 of 51 native libraries
+  are byte-identical. `libmtmd` differs, because of those two lines. 801's marker is in `libmtmd`.
+- **Gate 5, `rocm7-0-40-19`.**
+  - All 24 ladder values and the three prefixes are byte-identical to `rocm7-0-40-16`'s.
+  - Preflight `--quality` passes with PASS=27 SKIP=5 (`runs/preflight-rocm7-0419-canary-gf63bedd.json`).
+  - 801 works when its variable is set and is inert when it is unset. Unset, it logs nothing over the preflight
+    run. With `OLLAMA_CLIP_NODE_STATS=inp_pos`, one nemotron3 image logs `inp_pos`: ADD, f32, n=6144000, max_abs
+    29.1, 0 non-finite values.
+- **Gate 6, think-off on four models.** The table compares the fold's Go with the v0.40.16 Go on the same b12734
+  payload, and the whole fold with v0.40.16.
+
+| model | the Go merge alone (`r0419c_` → `r0419a_`) | the whole fold, against v0.40.16 (`r0416a_` → `r0419a_`): fold : v0.40.16 : neutral |
+|---|---|---|
+| nemotron3 | 0 of 1012 cells differ | 76 cells differ; 24 : 20 : 10 |
+| gemma4:26b-a4b | 0 of 1007 | 38; 2 : 2 : 1 |
+| gemma4:31b | 0 of 1013 | 36; 4 : 0 : 1 |
+| qwen3.8 | 0 of 1004 | 40; 6 : 4 : 5 |
+
+- **The Go merge moves no think-off cell here.** Every score is byte-identical.
+- **All of the fold's movement on gfx1151 comes from the payload (b12177 → b12734).** It is the movement #515 measured:
+  - nemotron3's `bbox_contract` writes `ref_Size` for `ref_size`, a one-token change, so the scorer reads the
+    declaration as invalid;
+  - nemotron3's free-frame `bbox_2d` nesting;
+  - qwen3.8's `multi_3img` q4 boxes in the pixel frame: b12177's boxes, scaled;
+  - gemma4 dialect flips, which this time went the fold's way (31b `bbox_contract_pinned`, IoU 0.04 → 0.85).
+- **Every model finishes all 27 cases** with `stop` and valid JSON.
+- **The qwen3.8 cell count.** qwen3.8 compares 1004 cells, not 1005. Its `multi_3img` q4 box comes back in the pixel
+  frame, so the scorer records no `q4_bbox_space` field for it.
+- **Think-on.** The cells (`r0419on_`) are compared with v0.40.16's (`r0416on_`). Both arms use the #477
+  protocol: a ladder from 8192 to 65536, with a cold server for each model and rung, in production's environment.
+
+| model | sampling | cells that differ | quality: fold : v0.40.16 : neutral | not converged: v0.40.16 → fold |
+|---|---|---|---|---|
+| nemotron3 | sampled (no card), so read it as a rate | 198 of 1016 | 23 : 41 : 29 | 0 → 0 |
+| gemma4:31b | greedy (card) | 63 of 1012 | 0 : 2 : 0 | 0 → 0 |
+| qwen3.8 | sampled (no card) | 118 of 1007 | 14 : 17 : 13 | 0 → 0 |
+| gemma4:26b-a4b | greedy (card) | 120 of 1010 | 2 : 1 : 0 | **1 → 0** |
+
+- **The loop gate passes.** gemma4:26b's `multi_3img_anchored` did not converge at 65536 on v0.40.16. On the fold it
+  finishes: three tests are capped at 16384, one at 32768, and all finish by 65536. No model leaves a test
+  unconverged.
+- **gemma4's quality moves are single greedy cells.**
+  - 26b: `scene_single_pinned` hits 1 → 6 and IoU 0.04 → 0.98; `scene_single_anchored` IoU 0.97 → 0.79.
+  - 31b: two IoU drifts of −0.005.
+- **The sampled models are draws.** nemotron3's earlier fold-to-fold think-on rows were 18 : 56 (v0.40.5),
+  45 : 29 (v0.40.13) and 39 : 30 (v0.40.16), so 23 : 41 lies inside that spread. qwen3.8's 14 : 17 is v0.40.16's
+  14 : 16. In two free-frame cases (`bboxm_free_*`), qwen3.8 now declares and answers in pixel coordinates. Its
+  declared IoU holds there.
+
 ## Open
 
 - Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). The fold's
