@@ -18,7 +18,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
     (a5864fcb3); disabled thinking maps to the model's lowest level (563261918);
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-02)
+## Status (2026-12-03)
 
 | gate | state |
 |---|---|
@@ -29,6 +29,7 @@ Upstream [v0.40.19](https://github.com/ollama/ollama/releases/tag/v0.40.19) (202
 | 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.19-fold` (`c3bd9bf9f7c8`), 2026-12-02 07:50-14:18 at `f63beddcc`, stamp `0.40.16-dynres-7-gf63bedd`; `llama-server --version` reports `52f6e0247`. The build ran cold (6 h 28 min): the BuildKit cache the v0.40.16 build used was moved off this host's build disk. 350 GB were left free on it afterwards |
 | 5, preflight | **CUDA: passes** (canary `ollama-canary-0419`, 2026-12-02 14:46 to 16:12, profiles `cuda-0-40-19` / `mlx-cuda-0-40-19` cloned from 0-40-13 by `tasks/exp-0419.py`): all six ladders, three on llama.cpp and three on MLX, measure field for field what v0.40.13's canary did, so the carried rows hold; gemma4's 004 budget fill gives 1102 tokens at every size on both engines. Preflight CUDA PASS=20 SKIP=9, `mlx-cuda` PASS=11 SKIP=18, both rc=0 and as at v0.40.13 and v0.40.16. 0 `cudaMemcpy` errors, 0 OOMs, no panic in the runner log; the ported idle `memory peak/held` line logs from the new scheduler. The canary ran after the MLX tests, not beside them, on GPU0. One of the 9 skips is the qwen2.5vl poison probe (no CUDA profile records one); run separately, it passes, and the stock and f16 controls fail (below) |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0419.sh`, 14:19-20:52): think-off on three arms (fold, the v0.40.16 fold image, production), think-on on fold and production. Its driver launched at 14:19:55, when the canary's shell was SIGSTOPped to keep the MLX tests off GPU0 (a non-interactive `a; b` chain reads a stopped step as exited, `rc=147`); it waited on the canary's DONE line until 16:14:55, and its first cell cleared the GPU check at 16:27:59, after the MLX control had ended (16:23:43). No gate 6 cell ran beside the canary or the control. **Think-off done** (below). **Think-on, 26b-a4b done: the loop gate passes**, 2 tests not converged at 131072 against production's 3, and fold : production 1 : 0 on the tests both finished. **31b converged at 16384 in both arms**, fold : production 1 : 0, as at v0.40.16. Gate 6 done 20:52, rc=0 |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.19-dynres` since 2026-12-03 13:37:49 (`0.40.19-dynres-0-gc59b254`), deployed by `tasks/chain-v0419-deploy.sh`. The image is the tag's Go binary swapped onto `sync-0.40.19-fold` (`tasks/swap-v0419.sh`; nothing outside `docs/` changed since `f63beddcc`): binary and stamp checked, all 5,316 payload files hash-identical to the gated image. `tasks/deploy-v0419.sh` copied the live container's docker settings, waited for an idle production, and swapped containers 11 s apart; the new container sees both GPUs, and its settings equal the old one's except for the name and image. The old container is kept, stopped, for rollback. Production's own preflight (`tasks/postdeploy-v0419.sh`): CUDA PASS=21 SKIP=8, `mlx-cuda` PASS=11 SKIP=18, both rc=0; the qwen2.5vl poison probe passes. After unload: KV cache f16 in all 9 allocations, two-pass on, 0 `cudaMemcpy` errors, 0 OOMs, no panic |
 
 ## Native inputs
 
@@ -469,7 +470,3 @@ same. The earlier folds' scripts keep their literals: they are already public, s
 
 - Nine upstream MLX tests fail on CUDA on upstream's own v0.40.19 tree too (above). The fold's
   own changes do not alter them.
-- The CUDA host still serves v0.40.13-dynres; this fold would take it to v0.40.19 directly.
-- **CUDA profiles carry no poison expectation**, so the CUDA canary has skipped the qwen2.5vl overflow check since
-  v0.40.2, production's profile included. When `cuda-0-40-19` is committed at deploy, it should carry a
-  `[poison.cuda-0-40-19]` entry citing the measurement above.
