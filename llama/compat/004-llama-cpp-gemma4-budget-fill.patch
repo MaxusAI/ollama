@@ -1,45 +1,5 @@
-diff --git a/tools/mtmd/clip-model.h b/tools/mtmd/clip-model.h
-index 88aa20d..f875538 100644
---- a/tools/mtmd/clip-model.h
-+++ b/tools/mtmd/clip-model.h
-@@ -71,6 +71,12 @@ struct clip_hparams {
-     bool image_round_half_even = false;    // smart_resize rounds .5 to even, like Python round() in the HF processor
-     bool image_floor_before_align = false;
-     std::array<uint8_t, 3> image_pad_color = {0, 0, 0};
-+    // dyn_size preprocessor only: scale the image (up or down) so the aligned
-+    // patch grid FILLS the token budget -- snapped down to the arch's supported
-+    // ladder -- instead of keeping under-budget images at their natural rounded
-+    // grid. Matches Gemma 4 reference preprocessing; see
-+    // img_tool::calc_size_budget_fill.
-+    bool image_budget_fill = false;
- 
-     // (preprocessor) for llava-uhd style models
-     std::vector<clip_image_size> image_res_candidates;
-diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
-index c8df92d..915dd0c 100644
---- a/tools/mtmd/clip.cpp
-+++ b/tools/mtmd/clip.cpp
-@@ -1865,6 +1865,18 @@ struct clip_model_loader {
-                         }
-                         hparams.set_limit_image_tokens(70, 1120);
-                         hparams.set_warmup_n_tokens(256); // avoid OOM on warmup
-+                        // Gemma 4's reference preprocessor (HF transformers
-+                        // image_processing_gemma4.py) always scales the image -- up or
-+                        // down -- so the 48-aligned patch grid fills the requested
-+                        // budget, and it never letterbox-pads: its per-axis floor is
-+                        // deliberately anisotropic. box_2d grounding is only accurate
-+                        // on grids that procedure can produce at a supported budget
-+                        // (70/140/280/560/1120); off-ladder grids -- the natural
-+                        // rounded size of an under-budget image, or the ceil overshoot
-+                        // of the min_pixels branch -- measurably break the vertical
-+                        // coordinate mapping.
-+                        hparams.image_budget_fill = true;
-+                        hparams.image_resize_pad  = PAD_NONE;
-                     } break;
- 
-                 case PROJECTOR_TYPE_GEMMA3NV:
 diff --git a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
-index 2750bc3..268b52b 100644
+index c69930f85..5912f577e 100644
 --- a/tools/mtmd/mtmd-image.cpp
 +++ b/tools/mtmd/mtmd-image.cpp
 @@ -160,6 +160,45 @@ struct img_tool {
@@ -55,7 +15,7 @@ index 2750bc3..268b52b 100644
 +    //     cols*rows <= budget < (cols+1)*(rows+1)
 +    // i.e. it is a grid the model saw in training. Note this makes
 +    // --image-min-tokens a no-op for archs that opt in via image_budget_fill.
-+    static clip_image_size calc_size_budget_fill(const clip_image_size & inp_size, const int align_size, const int max_pixels) {
++    static mtmd_image_size calc_size_budget_fill(const mtmd_image_size & inp_size, const int align_size, const int max_pixels) {
 +        GGML_ASSERT(align_size > 0);
 +        if (inp_size.width <= 0 || inp_size.height <= 0) {
 +            return {align_size, align_size};
@@ -86,9 +46,9 @@ index 2750bc3..268b52b 100644
 +    }
 +
      // draw src image into dst image at offset (offset_x, offset_y)
-     static void composite(clip_image_u8 & dst, const clip_image_u8 & src, int offset_x, int offset_y) {
+     static void composite(mtmd_image_u8 & dst, const mtmd_image_u8 & src, int offset_x, int offset_y) {
          if (src.is_placeholder()) {
-@@ -796,10 +835,14 @@ clip_image_size mtmd_image_preprocessor_dyn_size::get_target_size(const clip_hpa
+@@ -796,10 +835,14 @@ mtmd_image_size mtmd_image_preprocessor_dyn_size::get_target_size(const mtmd_hpa
      GGML_ASSERT(hparams.image_min_pixels > 0 && hparams.image_max_pixels > 0);
      // the original pixtral model doesn't have n_merge
      const int cur_merge = hparams.n_merge;
@@ -104,3 +64,43 @@ index 2750bc3..268b52b 100644
              /* min_pixels      */ hparams.image_min_pixels,
              /* max_pixels      */ hparams.image_max_pixels,
              /* longest_edge    */ 0,
+diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
+index 8d1e1e898..f2dc878d1 100644
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -658,6 +658,18 @@ struct mtmd_model_loader {
+                         }
+                         hparams.set_limit_image_tokens(70, 1120);
+                         hparams.set_warmup_n_tokens(256); // avoid OOM on warmup
++                        // Gemma 4's reference preprocessor (HF transformers
++                        // image_processing_gemma4.py) always scales the image -- up or
++                        // down -- so the 48-aligned patch grid fills the requested
++                        // budget, and it never letterbox-pads: its per-axis floor is
++                        // deliberately anisotropic. box_2d grounding is only accurate
++                        // on grids that procedure can produce at a supported budget
++                        // (70/140/280/560/1120); off-ladder grids -- the natural
++                        // rounded size of an under-budget image, or the ceil overshoot
++                        // of the min_pixels branch -- measurably break the vertical
++                        // coordinate mapping.
++                        hparams.image_budget_fill = true;
++                        hparams.image_resize_pad  = PAD_NONE;
+                     } break;
+ 
+                 case PROJECTOR_TYPE_GEMMA3NV:
+diff --git a/tools/mtmd/mtmd-model.h b/tools/mtmd/mtmd-model.h
+index 10c3154e8..6b9c35538 100644
+--- a/tools/mtmd/mtmd-model.h
++++ b/tools/mtmd/mtmd-model.h
+@@ -91,6 +91,12 @@ struct mtmd_hparams {
+     bool image_round_half_even = false;    // smart_resize rounds .5 to even, like Python round() in the HF processor
+     bool image_floor_before_align = false;
+     std::array<uint8_t, 3> image_pad_color = {0, 0, 0};
++    // dyn_size preprocessor only: scale the image (up or down) so the aligned
++    // patch grid FILLS the token budget -- snapped down to the arch's supported
++    // ladder -- instead of keeping under-budget images at their natural rounded
++    // grid. Matches Gemma 4 reference preprocessing; see
++    // img_tool::calc_size_budget_fill.
++    bool image_budget_fill = false;
+ 
+     // (preprocessor) for llava-uhd style models
+     std::vector<mtmd_image_size> image_res_candidates;

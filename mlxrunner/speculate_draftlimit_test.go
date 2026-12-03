@@ -52,7 +52,7 @@ func TestDraftLimitGatesTheRequest(t *testing.T) {
 		{"a positive limit drafts", new(3), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := Request{}
+			r := request{}
 			r.DraftLimit = tc.limit
 			if got := draftingEnabled(r); got != tc.want {
 				t.Fatalf("draftingEnabled() = %v, want %v", got, tc.want)
@@ -70,13 +70,13 @@ func TestDraftLimitCapsTheDepth(t *testing.T) {
 		s.depth.cost.observe(n, time.Millisecond)
 	}
 
-	adaptive := s.open(Request{}, nil)
+	adaptive := s.open(request{}, nil)
 	defer adaptive.close()
 	if adaptive.limit != 9 {
 		t.Fatalf("unlimited request opened at depth %d, want the scheduled 9", adaptive.limit)
 	}
 
-	r := Request{}
+	r := request{}
 	r.DraftLimit = new(2)
 	capped := s.open(r, nil)
 	defer capped.close()

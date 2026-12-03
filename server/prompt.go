@@ -139,8 +139,19 @@ func chatPromptFrom(ctx context.Context, m *Model, tokenize tokenizeFunc, opts *
 		return "", nil, 0, err
 	}
 
-	// truncate any messages that do not fit into the context window
-	p, err := renderPrompt(m, append(system, renderMsgs[currMsgIdx:]...), tools, think)
+	renderMsgs = append(system, renderMsgs[currMsgIdx:]...)
+	if len(media) > 0 && m.IsMLX() && m.Config.Renderer == "inkling2" {
+		prompt, offsets, err := renderers.RenderInkling2WithImages(renderMsgs, tools, think)
+		if err != nil {
+			return "", nil, 0, err
+		}
+		for i := range media {
+			media[i].TagOffsets = offsets[media[i].ID]
+		}
+		return prompt, media, currMsgIdx, nil
+	}
+
+	p, err := renderPrompt(m, renderMsgs, tools, think)
 	if err != nil {
 		return "", nil, 0, err
 	}

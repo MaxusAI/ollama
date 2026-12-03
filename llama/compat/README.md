@@ -24,7 +24,9 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   KV edits, tensor renames, skip-prefix tracking, tensor load operations, and
   small tensor repacking primitives.
 - `001-llama-cpp-hooks.patch` - small additive call-site edits in llama.cpp files.
-  It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/clip.cpp`.
+  It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/mtmd-model.cpp`
+  (the file upstream refactored and renamed from `tools/mtmd/clip.cpp`, first
+  seen at b12257, upstream #31865).
 - `002-llama-cpp-nemotron-dynres.patch` - switches the nemotron_v2_vl projector
   from a fixed 512x512 canvas (256 tokens/image) to native-aspect dynamic
   resolution (256..3328 tokens, `<img>`/`</img>` markers, interpolated position
@@ -37,6 +39,12 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   measurably break `box_2d` vertical grounding; see
   `docs/maxusai/gemma4-bbox-investigation-findings.md`. Makes
   `--image-min-tokens` a no-op for gemma4.
+
+  **Re-cut for b12734 (the v0.40.19 fold).** llama.cpp 7d7f02875 (#31865)
+  removed `clip.cpp`, `clip.h` and `clip-model.h`: the hparams field moved to
+  `mtmd-model.h`, the gemma4 loader case to `mtmd-model.cpp`, and
+  `clip_image_size` is now `mtmd_image_size`. The changed lines are otherwise
+  those of the b12177 cut.
 
   **Re-cut for b11963 (the v0.40.13 fold).** llama.cpp `f711c8f30` (#30736)
   moved the dyn_size sizing into the static
@@ -92,7 +100,10 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   node's output is scanned after evaluation and its max |value|, counts above
   32k/49k/60k, and non-finite counts are logged. **Inert unless the variable is
   set** - the eval callback is not even registered otherwise, so a normal build
-  and a normal run are unchanged.
+  and a normal run are unchanged. Since b12734 (7d7f02875) it sits in
+  `mtmd_backends`, whose scheduler the vision and audio subcontexts share, as
+  each `clip_ctx` had its own before; the changed lines are the b12177 cut's,
+  re-indented.
 
 - `802-lm-node-stats-meter.patch` - **the language-model twin of 801**, same
   band, same fields, so one differ reads both captures. Gated on
@@ -344,9 +355,9 @@ The layer runs at a small set of loader hook points:
    evicted when the next tensor's first range arrives) and serves each
    requested (offset, size) range from it, so quantize memory stays at one
    op tensor, matching the whole-tensor `load_data_for` read it replaced.
-4. `mtmd/clip` constructor: `translate_clip_metadata` rewrites a clip-facing
+4. `mtmd/mtmd-model` loader constructor: `translate_clip_metadata` rewrites a clip-facing
    view of monolithic GGUFs into the mmproj form expected by llama.cpp.
-5. `mtmd/clip` tensor load loop: `maybe_load_tensor` applies clip-side load
+5. `mtmd/mtmd-model` tensor load loop: `maybe_load_tensor` applies clip-side load
    operations, such as F16 to F32 promotion, QKV merge, tensor repack, tensor
    split, or zero-fill.
 
@@ -408,12 +419,13 @@ fixed set of files:
 
 | Patch | Files |
 |---|---|
-| `001-llama-cpp-hooks.patch` | `src/llama-model-loader.cpp`, `tools/mtmd/clip.cpp` |
-| `002-llama-cpp-nemotron-dynres.patch` | `tools/mtmd/clip.cpp`, `tools/mtmd/models/nemotron-v2-vl.cpp`, `tools/mtmd/mtmd.cpp` |
+| `001-llama-cpp-hooks.patch` | `src/llama-model-loader.cpp`, `tools/mtmd/mtmd-model.cpp` |
+| `002-llama-cpp-nemotron-dynres.patch` | `tools/mtmd/models/nemotron-v2-vl.cpp`, `tools/mtmd/mtmd-model.cpp`, `tools/mtmd/mtmd.cpp` |
 | `models/003-llama-cpp-laguna-metal.patch` | `src/models/laguna.cpp` |
-| `004-llama-cpp-gemma4-budget-fill.patch` | `tools/mtmd/clip-model.h`, `tools/mtmd/clip.cpp`, `tools/mtmd/mtmd-image.cpp` |
+| `004-llama-cpp-gemma4-budget-fill.patch` | `tools/mtmd/mtmd-image.cpp`, `tools/mtmd/mtmd-model.cpp`, `tools/mtmd/mtmd-model.h` |
 | `002-metal-unary-cast-constexpr.patch` (upstream's, 04088e7c9; sorts after the fork's 002) | `ggml/src/ggml-metal/kernels/unary.metal` |
 | `005-llama-cpp-dynres-pinned-overshoot.patch` | `tools/mtmd/mtmd-image.cpp` |
+| `801-clip-node-stats-meter.patch` | `tools/mtmd/mtmd-subcontext.cpp` |
 | `903-fix-mmq-ids-padding.patch` | `ggml/src/ggml-cuda/mmq.cu`, `ggml/src/ggml-cuda/mmq.cuh` |
 
 Clone at the pinned tag **with history** — `git apply --3way` needs the
@@ -434,7 +446,7 @@ cut against the tree its predecessors produced — 004 and 005 both touch
 git apply --3way /path/to/ollama/llama/compat/004-llama-cpp-gemma4-budget-fill.patch
 # resolve any conflicts, then re-cut from the commit:
 git commit -am 004
-git diff HEAD~1 HEAD -- tools/mtmd/clip-model.h tools/mtmd/clip.cpp tools/mtmd/mtmd-image.cpp \
+git diff HEAD~1 HEAD -- tools/mtmd/mtmd-image.cpp tools/mtmd/mtmd-model.cpp tools/mtmd/mtmd-model.h \
     > /path/to/ollama/llama/compat/004-llama-cpp-gemma4-budget-fill.patch
 ```
 
@@ -533,15 +545,15 @@ and do not:
   (`FETCHCONTENT_QUIET`), so `apply-git-patches.cmake`'s
   `"llama/compat: applied <file>"` lines appear in **no** Docker build log, for
   any patch. Grepping for them returns zero on a healthy build too.
-- **`/usr/lib/ollama/llama-server`.** It does not carry `clip.cpp`. Two builds
-  differing only in a `clip.cpp` patch ship byte-identical `llama-server`
+- **`/usr/lib/ollama/llama-server`.** It does not carry the `tools/mtmd` sources. Two builds
+  differing only in an mtmd patch ship byte-identical `llama-server`
   binaries.
 
 **Hash the artifact that carries the patched translation unit:**
 
 | patched source | artifact to hash |
 |---|---|
-| `tools/mtmd/clip.cpp` (001, 002, 004, 005, 801, 905) | `/usr/lib/ollama/libmtmd.so*` |
+| `tools/mtmd/*` (001, 002, 004, 005, 801, 905; `clip.cpp` until b12257, the `mtmd-*` files since) | `/usr/lib/ollama/libmtmd.so*` |
 | `src/llama-context.cpp` (802) | `/usr/lib/ollama/libllama.so*` — **not** `libmtmd.so`, and not `llama-server` |
 | `ggml/src/ggml-cuda/*` (903, 906) | `/usr/lib/ollama/rocm_v7_2/libggml-hip.so`, or the CUDA equivalent |
 | `ggml/src/ggml.c` (907) | `/usr/lib/ollama/libggml-base.so*` |

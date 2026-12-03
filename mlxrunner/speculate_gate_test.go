@@ -32,15 +32,15 @@ func TestDraftUnderGrammarFromEnv(t *testing.T) {
 }
 
 func TestDraftingEnabled(t *testing.T) {
-	constrained := Request{Grammar: &grammarCompilation{}}
-	plain := Request{}
-	logprobs := Request{SamplerOpts: sample.Options{Logprobs: true}}
-	topLogprobs := Request{SamplerOpts: sample.Options{TopLogprobs: 3}}
+	constrained := request{Grammar: &grammarCompilation{}}
+	plain := request{}
+	logprobs := request{SamplerOpts: sample.Options{Logprobs: true}}
+	topLogprobs := request{SamplerOpts: sample.Options{TopLogprobs: 3}}
 
 	for _, tc := range []struct {
 		name    string
 		knob    bool
-		request Request
+		request request
 		want    bool
 	}{
 		{"upstream's default drafts under a grammar", true, constrained, true},

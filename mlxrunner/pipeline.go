@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
@@ -23,10 +24,82 @@ func prefillChunkSize() int {
 	return 2 << 10
 }
 
+// prefillPlan holds the absolute batch ends for models that are sensitive to
+// prefill width. Compute it from the prompt before looking at cached state.
+type prefillPlan []int
+
+func planPrefill(length int, items []mediaItem) prefillPlan {
+	end := length - 1 // leave the decode seed
+	offsets := prefillSnapshotOffsets(length)
+	for i, offset := range offsets {
+		offsets[i] = prefillSnapshotOffset(items, offset, 0)
+	}
+	slices.Sort(offsets)
+
+	var plan prefillPlan
+	for pos := 0; pos < end; {
+		n := min(prefillChunkSize(), end-pos)
+		for len(offsets) > 0 && offsets[0] <= pos {
+			offsets = offsets[1:]
+		}
+		if len(offsets) > 0 {
+			n = min(n, offsets[0]-pos)
+		}
+		pos += extendMediaChunk(items, pos, n, end)
+		plan = append(plan, pos)
+	}
+	return plan
+}
+
+// restoreOffset rounds down to a completed batch. An empty plan lets models
+// with width-independent prefill reuse arbitrary prefix lengths.
+func (p prefillPlan) restoreOffset(offset int) int {
+	if len(p) == 0 {
+		return offset
+	}
+	i, exact := slices.BinarySearch(p, offset)
+	if exact {
+		return offset
+	}
+	if i == 0 {
+		return 0
+	}
+	return p[i-1]
+}
+
+func prefillSnapshotOffsets(length int) []int {
+	var offsets []int
+	for offset := prefillSnapshotInterval; offset < length; offset += prefillSnapshotInterval {
+		offsets = append(offsets, offset)
+	}
+	const preThinking = 4
+	if end := length - preThinking; end > 0 {
+		offsets = append(offsets, end)
+	}
+	return offsets
+}
+
+// A longer prompt can reuse states at unchanged prefill widths. Keep the
+// last full batch in addition to the usual periodic and terminal captures.
+func (s *cacheSession) scheduleGenerationSnapshots() {
+	offsets := prefillSnapshotOffsets(len(s.inputs))
+	for i := len(s.prefill) - 1; i >= 0; i-- {
+		start := 0
+		if i > 0 {
+			start = s.prefill[i-1]
+		}
+		if end := s.prefill[i]; end-start == prefillChunkSize() {
+			offsets = append(offsets, end)
+			break
+		}
+	}
+	s.schedulePrefillSnapshots(offsets)
+}
+
 // Prepare tokenizes the prompt and validates it against the model's
 // context length. It is safe to call from any goroutine. On success it
 // populates request.Tokens and adjusts request.Options.NumPredict.
-func (r *Runner) Prepare(request *Request) (err error) {
+func (r *Runner) Prepare(request *request) (err error) {
 	if r.Model == nil {
 		return errors.New("model not loaded")
 	}
@@ -157,7 +230,7 @@ func (w promptWindow) fit(tokens []int32, media bool, req CompletionRequest) ([]
 	return truncated, nil
 }
 
-// The runner serializes requests today so we just use a fixed slot ID.
+// The initial cache and draft state use slot zero.
 const pipelineSlot = 0
 
 // skipCleanupOnPanic keeps a backend failure from being replaced by cleanup
@@ -172,153 +245,100 @@ func skipCleanupOnPanic(cleanup func()) {
 	cleanup()
 }
 
-func (r *Runner) TextGenerationPipeline(ctx context.Context, request Request) (err error) {
-	mlx.ResetPeakMemory()
-	mlx.Scoped(func() { err = r.generate(ctx, request) })
-
-	// Every cleanup below goes through guardClose: if the request is already
-	// unwinding a panic, a cleanup that fails on the state MLX abandoned must
-	// not replace the cause (see unwind.go). "held" is what survives the
-	// request's scope and the cache clear: weights, live caches, snapshots.
-	defer guardClose("pipeline teardown", func() {
-		mlx.ClearCache()
-		if slog.Default().Enabled(context.TODO(), logutil.LevelTrace) {
-			r.cache.dumpTree()
-		}
-		slog.Info("memory", "peak", mlx.PrettyBytes(mlx.PeakMemory()), "held", mlx.PrettyBytes(mlx.ActiveMemory()))
-	})
-	return err
+// prefillCursor advances one prompt chunk at a time so decoding can run between
+// chunks.
+type prefillCursor struct {
+	r                   *Runner
+	session             *cacheSession
+	spec                *speculationSession
+	media               *requestMedia
+	processed, position int
+	started             time.Time
 }
 
-func (r *Runner) generate(ctx context.Context, request Request) error {
-	inputs := request.Tokens
-
-	session := r.cache.begin(inputs, request.MediaItems)
-	defer skipCleanupOnPanic(session.close)
-	caches := session.caches
-
-	media := r.openMedia(request)
-	defer skipCleanupOnPanic(media.close)
-
-	// Built before prefill so a drafter with draft caches follows the prompt
-	// through prefill alongside the target.
-	spec := r.spec.open(request, media.rowLayout())
-	defer skipCleanupOnPanic(spec.close)
-
-	seed, position, promptEval, err := r.prefill(ctx, session, spec, media)
-	if err != nil {
-		return err
+func (r *Runner) newPrefill(session *cacheSession, spec *speculationSession, media *requestMedia) *prefillCursor {
+	p := &prefillCursor{
+		r: r, session: session, spec: spec, media: media,
+		position: len(session.inputs) - len(session.remaining), started: time.Now(),
 	}
-
-	// Register the sampler after prefill completes.
-	r.Sampler.Add(pipelineSlot, request.SamplerOpts, inputs)
-	defer r.Sampler.Remove(pipelineSlot)
-
-	grammar, err := request.Grammar.resolve(ctx)
-	if err != nil {
-		return err
-	}
-
-	var d decoder
-	if spec != nil {
-		d = spec.decoder(seed, position, grammar)
-	} else {
-		d = r.pipelinedDecoder(nil, caches, seed.ExpandDims(-1), position, media.rowLayout(), grammar)
-	}
-	defer skipCleanupOnPanic(d.close)
-	return r.decode(ctx, request, session, d, promptEval)
-}
-
-// prefill evaluates the prompt in chunks, leaving one token for decode to
-// seed from, and schedules the prompt's periodic snapshots. It returns the
-// seed token, the resume position, and the prompt-evaluation duration.
-func (r *Runner) prefill(ctx context.Context, session *cacheSession, spec *speculationSession, media *requestMedia) (*mlx.Array, int, time.Duration, error) {
-	start := time.Now()
-	inputs := session.inputs
-	tokens := session.remaining
-	caches := session.caches
-	prefillChunk := prefillChunkSize()
-
 	// Request periodic snapshots during prefill and near the end of the
 	// prompt so that long prompts can be partially restored and
 	// thinking/generation can be retried without full reprocessing.
-	var snapshotOffsets []int
-	for offset := prefillSnapshotInterval; offset < len(inputs); offset += prefillSnapshotInterval {
-		snapshotOffsets = append(snapshotOffsets, offset)
-	}
-
-	const preThinking = 4
-	if end := len(inputs) - preThinking; end > 0 {
-		snapshotOffsets = append(snapshotOffsets, end)
-	}
-
-	cacheState := func() []*mlx.Array {
-		state := make([]*mlx.Array, 0, 2*len(caches))
-		for _, c := range caches {
-			if c == nil {
-				continue
-			}
-			state = append(state, c.State()...)
-		}
-		return state
-	}
-
-	session.schedulePrefillSnapshots(snapshotOffsets)
-
-	total, processed := len(tokens), 0
-	position := len(inputs) - len(tokens)
+	session.scheduleGenerationSnapshots()
 	// Free restored items' buffers now: on a full cache hit the loop never runs.
-	media.free(position)
-	for total-processed > 1 {
-		if err := ctx.Err(); err != nil {
-			// Settle the drafter with the next prompt token so the caches
-			// rest level with the recorded keys and a retry resumes exactly
-			// where this prefill stopped.
-			spec.settle(mlx.FromValues(tokens[processed:processed+1], 1))
-			return nil, 0, 0, err
-		}
+	media.free(p.position)
+	return p
+}
 
-		n := min(prefillChunk, total-processed-1)
-		n = media.extendChunk(position, n)
-		n = media.growOpeningChunk(position, n)
-
-		mlx.Scoped(func() {
-			chunkIDs := mlx.FromValues(tokens[processed:processed+n], 1, n)
-			chunkMedia := media.batchMedia(position, n)
-			auxHidden := mlx.ScopedArrays(func() []*mlx.Array {
-				_, auxHidden := r.Model.Forward(&batch.Batch{
-					InputIDs:     chunkIDs,
-					SeqOffsets:   []int32{int32(position)},
-					SeqQueryLens: []int32{int32(n)},
-					Media:        chunkMedia,
-					Layout:       media.rowLayout(),
-				}, caches)
-				return []*mlx.Array{auxHidden}
-			})[0]
-			mlx.Eval(cacheState()...)
-			// Report to the drafter only after the chunk's eval: a draft
-			// flush evaluates.
-			spec.committed(chunkIDs, auxHidden, position, chunkMedia)
-			// Freed after committed so the drafter can capture rows its
-			// deferred flush still embeds.
-			media.free(position + n)
-		})
-		processed += n
-		position += n
-		slog.Info("Prompt processing progress", "processed", processed, "total", total)
-		logutil.TraceContext(ctx, "mlx prompt forward", "processed", processed, "total", total, "tokens", n, "memory", mlx.Memory{})
-
-		mlx.ClearCache()
+func (p *prefillCursor) step(ctx context.Context) (bool, error) {
+	tokens := p.session.remaining
+	if err := ctx.Err(); err != nil {
+		// Settle the drafter with the next prompt token so the caches
+		// rest level with the recorded keys and a retry resumes exactly
+		// where this prefill stopped.
+		p.spec.settle(mlx.FromValues(tokens[p.processed:p.processed+1], 1))
+		return false, err
 	}
+	if len(tokens)-p.processed <= 1 {
+		return true, nil
+	}
+	var n int
+	if plan := p.session.prefill; len(plan) > 0 {
+		i, atEnd := slices.BinarySearch(plan, p.position)
+		if atEnd {
+			i++
+		}
+		n = plan[i] - p.position
+	} else {
+		chunk := min(prefillChunkSize(), len(tokens)-p.processed-1)
+		n = p.media.extendChunk(p.position, chunk, len(p.session.inputs)-1)
+	}
+	// Fork (ADR 0014): chunk zero covers every bidirectional expansion, plan or
+	// not, so a non-causal image block never attends over a partial prefix.
+	n = p.media.growOpeningChunk(p.position, n, len(p.session.inputs)-1)
+	mlx.Scoped(func() {
+		chunkIDs := mlx.FromValues(tokens[p.processed:p.processed+n], 1, n)
+		chunkMedia := p.media.batchMedia(p.position, n)
+		auxHidden := mlx.ScopedArrays(func() []*mlx.Array {
+			_, auxHidden := p.r.Model.Forward(&batch.Batch{
+				InputIDs:     chunkIDs,
+				SeqOffsets:   []int32{int32(p.position)},
+				SeqQueryLens: []int32{int32(n)},
+				Media:        chunkMedia,
+				Layout:       p.media.rowLayout(),
+			}, cache.Layers(p.session.caches))
+			return []*mlx.Array{auxHidden}
+		})[0]
+		var state []*mlx.Array
+		for _, c := range p.session.caches {
+			if c != nil {
+				state = append(state, c.State()...)
+			}
+		}
+		mlx.Eval(state...)
+		// Report to the drafter only after the chunk's eval: a draft
+		// flush evaluates.
+		p.spec.committed(chunkIDs, auxHidden, p.position, chunkMedia)
+		// Freed after committed so the drafter can capture rows its
+		// deferred flush still embeds.
+		p.media.free(p.position + n)
+	})
+	p.processed += n
+	p.position += n
+	slog.Info("Prompt processing progress", "processed", p.processed, "total", len(tokens))
+	logutil.TraceContext(ctx, "mlx prompt forward", "processed", p.processed, "total", len(tokens), "tokens", n, "memory", mlx.Memory{})
+	mlx.ClearCache()
+	return len(tokens)-p.processed <= 1, nil
+}
 
+func (p *prefillCursor) seed() *mlx.Array {
 	// Settle before attaching: snapshots attach only at offsets every cache
 	// has crossed, and the draft caches stay a pair short of the target
 	// until the seed completes the frontier pair.
-	seed := mlx.FromValues(tokens[processed:], 1)
-	spec.settle(seed)
-	session.attachPrefillSnapshots()
-
-	return seed, position, time.Since(start), nil
+	seed := mlx.FromValues(p.session.remaining[p.processed:], 1)
+	p.spec.settle(seed)
+	p.session.attachPrefillSnapshots()
+	return seed
 }
 
 // A decoder produces each run of tokens to emit, owning its own dispatch and
@@ -336,157 +356,116 @@ type decoder interface {
 	close()
 }
 
-// decode drives either decoder and owns where generation stops — at an EOS
-// or the NumPredict budget. Every produced token is recorded so the caches
-// never rest ahead of session.outputs; tokens past the stop are recorded but
-// not streamed or counted.
-func (r *Runner) decode(ctx context.Context, request Request, session *cacheSession, d decoder, promptEval time.Duration) error {
-	// A sampled-but-undelivered result is still a produced token; record it.
-	defer skipCleanupOnPanic(func() {
-		results, _, _ := d.drain()
-		for _, res := range results {
-			session.outputs = append(session.outputs, res.Token.Int())
-		}
-	})
+type generationOutput struct {
+	r                *Runner
+	session          *cacheSession
+	detok            detokenizer
+	limit, generated int
+	started          time.Time
+	final            CompletionResponse
 
-	detok := detokenizer{
-		tokenizer:       r.Tokenizer,
-		wantLogprobs:    request.SamplerOpts.Logprobs,
-		wantTopLogprobs: request.SamplerOpts.TopLogprobs,
-	}
-
-	// Stop sequences truncate the stream at the first match; the routes
+	// Fork: stop sequences truncate the stream at the first match; the routes
 	// layer's think+format flow relies on this for its marker stop.
-	var stop *stopper
+	stop        *stopper
+	stopMatched bool
+	// Fork: two-pass structured output cancels the first pass before its final
+	// response, so every chunk carries the metrics so far.
+	intermediateMetrics bool
+}
+
+func newGenerationOutput(r *Runner, request request, session *cacheSession, promptEval time.Duration) *generationOutput {
+	cached := len(session.inputs) - len(session.remaining)
+	o := &generationOutput{
+		r: r, session: session, limit: request.Options.NumPredict, started: time.Now(),
+		detok: detokenizer{tokenizer: r.Tokenizer, wantLogprobs: request.SamplerOpts.Logprobs, wantTopLogprobs: request.SamplerOpts.TopLogprobs},
+		final: CompletionResponse{Done: true, DoneReason: 1, PromptEvalCount: len(request.Tokens), PromptEvalCachedCount: &cached, PromptEvalDuration: promptEval},
+
+		intermediateMetrics: request.IncludeIntermediateMetrics,
+	}
 	if len(request.Options.Stop) > 0 {
-		stop = newStopper(request.Options.Stop)
+		o.stop = newStopper(request.Options.Stop)
 	}
-	stopMatched := false
+	return o
+}
 
-	cachedPromptCount := len(session.inputs) - len(session.remaining)
-	final := CompletionResponse{
-		Done:                  true,
-		DoneReason:            1,
-		PromptEvalCount:       len(request.Tokens),
-		PromptEvalCachedCount: &cachedPromptCount,
-	}
-	final.PromptEvalDuration = promptEval
-	now := time.Now()
-
-	// Release MLX's cached free buffers every clearCacheInterval tokens so the
-	// allocator's pool does not grow unbounded over a long generation. A
-	// speculative round emits several tokens at once, so the clear fires on
-	// crossing a multiple of the interval, not on landing exactly on one.
-	const clearCacheInterval = 256
-
-	generated := 0
-	for generated < request.Options.NumPredict {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		var done bool
-		var err error
-		before := generated
-		mlx.Scoped(func() {
-			var results []sampler.Result
-			results, err = d.next(request.Options.NumPredict - generated)
-			if err != nil {
-				return
-			}
-
-			// Record the whole run before streaming any of it: a cancelled
-			// stream returns early and must not leave the caches ahead of
-			// session.outputs.
-			stream := len(results)
-			for i, res := range results {
-				id := res.Token.Int()
-				session.outputs = append(session.outputs, id)
-				if done {
-					continue
-				}
-				if r.Tokenizer.IsEOS(id) {
-					final.DoneReason = 0
-					done = true
-					stream = i
-					continue
-				}
-				generated++
-				if generated >= request.Options.NumPredict {
-					done = true
-					stream = i + 1
-				}
-			}
-
-			for _, res := range results[:stream] {
-				resp, ok := detok.detokenize(res)
-				if !ok {
-					continue
-				}
-				if stop != nil {
-					resp.Content, stopMatched = stop.feed(resp.Content)
-					if stopMatched {
-						final.DoneReason = 0
-						done = true
-					}
-					if resp.Content == "" && len(resp.Logprobs) == 0 && !stopMatched {
-						continue
-					}
-				}
-				// Two-pass structured output cancels the first pass before its final response.
-				if request.IncludeIntermediateMetrics {
-					resp.PromptEvalCount = len(request.Tokens)
-					resp.PromptEvalCachedCount = final.PromptEvalCachedCount
-					resp.PromptEvalDuration = promptEval
-					resp.EvalCount = generated
-					resp.EvalDuration = time.Since(now)
-				}
-				if resp.Content != "" || len(resp.Logprobs) > 0 {
-					select {
-					case <-ctx.Done():
-						err = ctx.Err()
-						return
-					case request.Responses <- resp:
-					}
-				}
-				if stopMatched {
-					break
-				}
-			}
-		})
-		if err != nil {
-			return err
-		}
-
+func (o *generationOutput) consume(results []sampler.Result) ([]CompletionResponse, bool) {
+	done, stream := false, len(results)
+	// Record all produced tokens before emission, including speculative overshoot.
+	for i, res := range results {
+		id := res.Token.Int()
+		o.session.outputs = append(o.session.outputs, id)
 		if done {
+			continue
+		}
+		if o.r.Tokenizer.IsEOS(id) {
+			o.final.DoneReason = 0
+			done = true
+			stream = i
+			continue
+		}
+		o.generated++
+		if o.generated >= o.limit {
+			done = true
+			stream = i + 1
+		}
+	}
+	var responses []CompletionResponse
+	for _, res := range results[:stream] {
+		response, ok := o.detok.detokenize(res)
+		if !ok {
+			continue
+		}
+		if o.stop != nil {
+			response.Content, o.stopMatched = o.stop.feed(response.Content)
+			if o.stopMatched {
+				o.final.DoneReason = 0
+				done = true
+			}
+		}
+		if response.Content != "" || len(response.Logprobs) > 0 {
+			if o.intermediateMetrics {
+				o.stampMetrics(&response)
+			}
+			responses = append(responses, response)
+		}
+		if o.stopMatched {
 			break
 		}
-
-		if generated/clearCacheInterval != before/clearCacheInterval {
-			mlx.ClearCache()
-		}
 	}
+	return responses, done
+}
 
-	// Text held back as a possible stop prefix is real content once the
-	// stream ends without a match.
-	if stop != nil && !stopMatched {
-		if tail := stop.flush(); tail != "" {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case request.Responses <- CompletionResponse{Content: tail}:
-			}
-		}
-	}
+// stampMetrics gives a streamed chunk the counts so far (fork, two-pass
+// structured output).
+func (o *generationOutput) stampMetrics(response *CompletionResponse) {
+	response.PromptEvalCount = o.final.PromptEvalCount
+	response.PromptEvalCachedCount = o.final.PromptEvalCachedCount
+	response.PromptEvalDuration = o.final.PromptEvalDuration
+	response.EvalCount = o.generated
+	response.EvalDuration = time.Since(o.started)
+}
 
-	final.EvalCount = generated
-	final.EvalDuration = time.Since(now)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case request.Responses <- final:
-		return nil
+// flush returns text held back as a possible stop prefix: it is real content
+// once the stream ends without a match (fork).
+func (o *generationOutput) flush() (CompletionResponse, bool) {
+	if o.stop == nil || o.stopMatched {
+		return CompletionResponse{}, false
 	}
+	tail := o.stop.flush()
+	if tail == "" {
+		return CompletionResponse{}, false
+	}
+	response := CompletionResponse{Content: tail}
+	if o.intermediateMetrics {
+		o.stampMetrics(&response)
+	}
+	return response, true
+}
+
+func (o *generationOutput) finish() CompletionResponse {
+	o.final.EvalCount = o.generated
+	o.final.EvalDuration = time.Since(o.started)
+	return o.final
 }
 
 // pipelinedDecoder decodes one token per row per call, one call ahead of
@@ -497,7 +476,8 @@ func (r *Runner) decode(ctx context.Context, request Request, session *cacheSess
 // depends on the returned token's value, so only the forward runs ahead
 // and the host's grammar work overlaps it.
 type pipelinedDecoder struct {
-	r *Runner
+	r      *Runner
+	slotID int
 	// spec, when non-nil, receives every forwarded token and settles its
 	// drafter at close, keeping a non-drafting session's draft KV level.
 	spec     *speculationSession
@@ -512,25 +492,31 @@ type pipelinedDecoder struct {
 	err error
 }
 
-func (r *Runner) pipelinedDecoder(spec *speculationSession, caches []cache.Cache, seed *mlx.Array, position int, layout []any, g *grammar) *pipelinedDecoder {
+func (r *Runner) pipelinedDecoder(slotID int, spec *speculationSession, caches []cache.Cache, seed *mlx.Array, position int, layout []any, g *grammar) *pipelinedDecoder {
 	t := &pipelinedDecoder{
-		r: r, spec: spec, caches: caches, layout: layout, position: position,
+		r: r, slotID: slotID, spec: spec, caches: caches, layout: layout, position: position,
 		grammars: []*grammar{g}, scope: mlx.NewScope(),
 	}
-	logits := t.forward(seed)
-
-	if r.grammarEngine.hasGrammar(t.grammars) {
-		// Dispatch the forward before the host builds the first masks. The
-		// first sample commits nothing, so there is nothing to accept. A mask
-		// fault here is a step fault like any other: the seed is already
-		// forwarded, so the error waits for the first call.
-		mlx.AsyncEval(logits)
-		var errs []error
-		logits, errs = r.grammarEngine.mask(t.grammars, logits, nil)
-		t.err = t.failRows(errs)
-	}
+	logits := t.constrain(t.forward(seed), nil)
 	t.pending = t.sample(logits)
 	return t
+}
+
+// constrain overlaps the forward with host grammar work. A failure belongs to
+// the next sample: the previous token has already been forwarded and is still
+// returned to the caller.
+func (t *pipelinedDecoder) constrain(logits, previous *mlx.Array) *mlx.Array {
+	if !t.r.grammarEngine.hasGrammar(t.grammars) {
+		return logits
+	}
+	mlx.AsyncEval(logits)
+	var err error
+	if previous != nil {
+		err = t.failRows(t.r.grammarEngine.accept(t.grammars, previous.Ints()))
+	}
+	logits, errs := t.r.grammarEngine.mask(t.grammars, logits, nil)
+	t.err = errors.Join(err, t.failRows(errs))
+	return logits
 }
 
 // failRows clears the grammars of rows whose grammar work faulted — a dead
@@ -549,18 +535,7 @@ func (t *pipelinedDecoder) next(int) ([]sampler.Result, error) {
 		return nil, t.err
 	}
 	out := t.pending
-	logits := t.forward(out.Token.ExpandDims(-1))
-
-	if t.r.grammarEngine.hasGrammar(t.grammars) {
-		// Dispatch the forward before the host's grammar work.
-		mlx.AsyncEval(logits)
-
-		err := t.failRows(t.r.grammarEngine.accept(t.grammars, out.Token.Ints()))
-
-		var errs []error
-		logits, errs = t.r.grammarEngine.mask(t.grammars, logits, nil)
-		t.err = errors.Join(err, t.failRows(errs))
-	}
+	logits := t.constrain(t.forward(out.Token.ExpandDims(-1)), out.Token)
 
 	t.pending = t.sample(logits)
 
@@ -577,7 +552,7 @@ func (t *pipelinedDecoder) forward(token *mlx.Array) *mlx.Array {
 			SeqOffsets:   []int32{int32(t.position)},
 			SeqQueryLens: []int32{int32(token.Dim(1))},
 			Layout:       t.layout,
-		}, t.caches)
+		}, cache.Layers(t.caches))
 		t.spec.committed(token, auxHidden, t.position, nil)
 		t.position += token.Dim(1)
 		logits := t.r.Model.Unembed(hidden)
@@ -589,7 +564,7 @@ func (t *pipelinedDecoder) forward(token *mlx.Array) *mlx.Array {
 // unconstrained step it fuses onto the forward's chain, so the whole step
 // is in flight before the previous tokens are synchronized.
 func (t *pipelinedDecoder) sample(logits *mlx.Array) sampler.Result {
-	next := t.r.Sampler.Sample([]int{pipelineSlot}, logits.Squeeze(1))
+	next := t.r.Sampler.Sample([]int{t.slotID}, logits.Squeeze(1))
 	mlx.AsyncEval(next.Arrays()...)
 	t.scope.Attach(next.Arrays()...)
 	return next

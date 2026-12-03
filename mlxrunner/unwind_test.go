@@ -81,54 +81,43 @@ func TestGuardCloseLetsAFirstCleanupPanicThrough(t *testing.T) {
 	}
 }
 
-// Through the runner's recover path the client and the log see the original
+// Through the scheduler's recover path the client and the log see the original
 // cause first, with the runner's usual prefix.
-func TestRunRequestReportsFirstPanicThroughGuard(t *testing.T) {
-	r := &Runner{}
-	req := Request{
-		Ctx: context.Background(),
-		Pipeline: func(context.Context, Request) error {
-			defer guardClose("prefix-cache session", func() {
-				panic("mlx: cudaGraphAddDependencies(...) failed: invalid argument")
-			})
-			panic("mlx: Graph cache thrashing detected")
-		},
-	}
-	err := r.runRequest(req)
+func TestSchedulerReportsFirstPanicThroughGuard(t *testing.T) {
+	err := runPanicking(t, &Runner{}, func() {
+		defer guardClose("prefix-cache session", func() {
+			panic("mlx: cudaGraphAddDependencies(...) failed: invalid argument")
+		})
+		panic("mlx: Graph cache thrashing detected")
+	})
 	if err == nil {
-		t.Fatal("expected an error from a panicking pipeline, got nil")
+		t.Fatal("expected an error from a panicking evaluation, got nil")
 	}
 	if !strings.HasPrefix(err.Error(), "mlx runner aborted: mlx: Graph cache thrashing detected") {
 		t.Errorf("the reported cause must be the first panic, got %q", err.Error())
 	}
 }
 
-// Production never takes runRequest's mlxThread == nil branch (server.go always
-// builds the Runner with a worker), so the first-panic guarantee has to hold
-// through mlxthread too: the worker recovers the *firstPanic, wraps it in its
-// own panicError and re-raises it on the calling goroutine, and recoverRequest
-// prints that with %v. The message must still lead with the original cause,
-// not with the worker-stack preamble.
-func TestRunRequestReportsFirstPanicThroughMLXThread(t *testing.T) {
+// Production always builds the Runner with a worker (server.go), so the
+// first-panic guarantee has to hold through mlxthread too: the worker recovers
+// the *firstPanic, wraps it in its own panicError and re-raises it on the
+// scheduler goroutine, and the scheduler prints that with %v. The message must
+// still lead with the original cause, not with the worker-stack preamble.
+func TestSchedulerReportsFirstPanicThroughMLXThread(t *testing.T) {
 	worker, err := mlxthread.Start("test", func() error { return nil })
 	if err != nil {
 		t.Fatalf("start worker: %v", err)
 	}
 	t.Cleanup(func() { _ = worker.Stop(context.Background(), nil) })
 
-	r := &Runner{mlxThread: worker}
-	req := Request{
-		Ctx: context.Background(),
-		Pipeline: func(context.Context, Request) error {
-			defer guardClose("prefix-cache session", func() {
-				panic("mlx: cudaGraphAddDependencies(...) failed: invalid argument")
-			})
-			panic("mlx: Graph cache thrashing detected")
-		},
-	}
-	err = r.runRequest(req)
+	err = runPanicking(t, &Runner{mlxThread: worker}, func() {
+		defer guardClose("prefix-cache session", func() {
+			panic("mlx: cudaGraphAddDependencies(...) failed: invalid argument")
+		})
+		panic("mlx: Graph cache thrashing detected")
+	})
 	if err == nil {
-		t.Fatal("expected an error from a panicking pipeline, got nil")
+		t.Fatal("expected an error from a panicking evaluation, got nil")
 	}
 	var fatal fatalRunnerError
 	if !errors.As(err, &fatal) {
