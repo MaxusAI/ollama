@@ -1,9 +1,9 @@
 #!/bin/bash
 # Gate 6 of the v0.40.19 fold on CUDA, on the maintainer's "continue on your own" of 2026-12-02. It runs after the
-# canary. Each arm is a cold container per model on GPU0 (device=0) with production's env:
+# canary. Each arm is a cold container per model on GPU0 ($GATE_GPU) with production's env:
 #   fold        (t0419f_, l0419f_)  sync-0.40.19-fold (b12734, MLX fc344c98, 002/004/801 re-cut)
 #   v0.40.16    (t0419s_)           sync-0.40.16-fold, 0.40.13-dynres-8-ga774f7a (b12177): isolates b12177 -> b12734
-#   production  (t0419p_, l0419p_)  v0.40.13-dynres, 0.40.13-dynres-0-g85d6368, the image :11497 runs (b11963, 908)
+#   production  (t0419p_, l0419p_)  v0.40.13-dynres, 0.40.13-dynres-0-g85d6368, the image production runs (b11963, 908)
 # v0.40.16's own cells (t0416*, l0416*) were lost with the scratch directory that held them, so both controls run
 # again; the production arm must reproduce v0.40.16's recorded summary (31b 5:5 against the v0.40.16 fold, etc.).
 # 1. Think-off cells of gemma4:31b, 26b-a4b and e4b, three arms. 004 is re-cut onto mtmd-image.cpp; scores and
@@ -12,16 +12,22 @@
 #    in b12177..b12734.
 # 3. Every score, response and thinking file is copied to $R/gate6-0419-files at the end: the vision-suite writes
 #    them into the (scratch) worktree, which is how v0.40.16's were lost.
-# Derived from gate6-0416.sh (the same cell, restart hook and overhead). The GPU-fit helper comes from $GPU_FIT.
+# Derived from gate6-0416.sh (the same cell, restart hook and overhead). The GPU-fit helper comes from $GPU_FIT, the
+# host values from $GATE_HOST_ENV.
 set -u
-S=${S:-/mnt/scratch/maxusai-ollama-20261201-fold0419}; R=/mnt/8TB_SN850X_RAID1_BTRFS/preflight-runs
-W=$S/wt; V=$W/docs/maxusai/vision-suite; VOL=ollama_store_8tb
+# Host values (results directory, model-store volume, production's port and container, the gate GPU and CPUs) come from
+# a private env file kept on the host, not in this public fork; gate-host.env.example names them.
+GATE_HOST_ENV=${GATE_HOST_ENV:-$HOME/.config/maxusai/gate-host.env}
+. "$GATE_HOST_ENV" || { echo "### no gate host env at $GATE_HOST_ENV"; exit 2; }
+for v in GATE_RUNS GATE_STORE_VOLUME GATE_GPU GATE_CPUS; do [ -n "${!v:-}" ] || { echo "### $GATE_HOST_ENV sets no $v"; exit 2; }; done
+S=${S:?S=the fold task directory, holding the worktree at \$S/wt}; R=$GATE_RUNS
+W=$S/wt; V=$W/docs/maxusai/vision-suite; VOL=$GATE_STORE_VOLUME
 IMGF=maxusai/ollama:sync-0.40.19-fold; WANTF=${WANTF:?WANTF=the fold image stamp}
 IMGS=maxusai/ollama:sync-0.40.16-fold; WANTS=0.40.13-dynres-8-ga774f7a
 IMGP=maxusai/ollama:v0.40.13-dynres;   WANTP=0.40.13-dynres-0-g85d6368
 # GPU_FIT: the host's GPU-fit helper (gpu_free, need_for, wait_fit), kept off the public fork, beside the results
 GPU_FIT=${GPU_FIT:-$R/tools/gpu-fit.sh}; . "$GPU_FIT" || { echo "### no GPU-fit helper at $GPU_FIT"; exit 2; }; mkdir -p "$S/jitcache"
-OVERHEAD=8589934592; CPUS=24-31
+OVERHEAD=8589934592; CPUS=$GATE_CPUS
 PENV=(-e OLLAMA_MLX_DRAFT_UNDER_GRAMMAR=0 -e OLLAMA_KV_CACHE_TYPE=f16 -e OLLAMA_FORMAT_TWO_PASS=1 -e OLLAMA_NOPRUNE=true)
 ts() { date '+%F %T'; }
 CUR=""
@@ -39,7 +45,7 @@ cell() { # <image> <want> <prefix> <think on|false> <model>
   local img=$1 want=$2 prefix=$3 think=$4 m=$5 port=11587 v="" i
   wait_fit "$(need_for "$m")" "$prefix $m"
   CUR=gate6-0419; docker rm -f "$CUR" >/dev/null 2>&1
-  docker run -d --name "$CUR" --gpus '"device=0"' --cpuset-cpus $CPUS -v $VOL:/root/.ollama -v "$S/jitcache:/jitcache" \
+  docker run -d --name "$CUR" --gpus "\"device=$GATE_GPU\"" --cpuset-cpus $CPUS -v $VOL:/root/.ollama -v "$S/jitcache:/jitcache" \
     -e CUDA_CACHE_PATH=/jitcache/nv "${PENV[@]}" -p 127.0.0.1:$port:11434 -e OLLAMA_HOST=0.0.0.0:11434 \
     -e OLLAMA_MAX_LOADED_MODELS=1 -e OLLAMA_GPU_OVERHEAD=$OVERHEAD "$img" >/dev/null || { echo "### $CUR did not start"; return 1; }
   for i in $(seq 1 90); do v=$(curl -sf --max-time 3 http://127.0.0.1:$port/api/version | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'); [ -n "$v" ] && break; sleep 2; done

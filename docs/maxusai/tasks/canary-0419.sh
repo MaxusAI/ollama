@@ -2,36 +2,41 @@
 # Gate 5 of the v0.40.19 fold on CUDA (sm_120a), on the maintainer's "continue on your own" of 2026-12-02: new
 # profiles cuda-0-40-19 and mlx-cuda-0-40-19 (rows carried from 0-40-13, the CUDA host's last measured pair, as
 # candidates, then measured), on a production-like canary of the fold image sync-0.40.19-fold. Derived from
-# canary-0416.sh; the GPU-fit helper comes from $GPU_FIT (host tooling, not in the repo).
-# Production-like: --gpus all as :11497 (GPU1 is a sm_75 2080 Ti), production's env, one model at a time.
-# Never :11497. GPU0 is shared with production, so each heavy step waits for production to be idle (15 min, nothing
-# loaded; at most 3 h, then GPU0's own fit check alone) and for the model's footprint to fit.
+# canary-0416.sh; the GPU-fit helper comes from $GPU_FIT and the host values from $GATE_HOST_ENV (host files).
+# Production-like: --gpus all as production (GPU1 is a sm_75 2080 Ti), production's env, one model at a time.
+# Never production's port. GPU0 ($GATE_GPU) is shared with production, so each heavy step waits for production to be
+# idle (15 min, nothing loaded; at most 3 h, then GPU0's own fit check alone) and for the model's footprint to fit.
 # Harness: this fold's worktree. No CUDA profile claims the interim stamp 0.40.16-dynres-N, so measure and preflight
 # read a run-local expectations copy that clones the 0-40-13 CUDA pair to 0-40-19 with the new pins, 908 out of the
 # patchset, and a pattern admitting the interim stamp (exp-0419.py).
 # MLX PTX cache: one dir per GPU architecture and MLX pin (a new one, so the first MLX request pays the JIT).
 set -u
-S=${S:-/mnt/scratch/maxusai-ollama-20261201-fold0419}; R=/mnt/8TB_SN850X_RAID1_BTRFS/preflight-runs
+# Host values (results directory, model-store volume, production's port and container, the gate GPU and CPUs) come from
+# a private env file kept on the host, not in this public fork; gate-host.env.example names them.
+GATE_HOST_ENV=${GATE_HOST_ENV:-$HOME/.config/maxusai/gate-host.env}
+. "$GATE_HOST_ENV" || { echo "### no gate host env at $GATE_HOST_ENV"; exit 2; }
+for v in GATE_RUNS GATE_STORE_VOLUME GATE_PROD_PORT GATE_PROD_CONTAINER_RE GATE_GPU; do [ -n "${!v:-}" ] || { echo "### $GATE_HOST_ENV sets no $v"; exit 2; }; done
+S=${S:?S=the fold task directory, holding the worktree at \$S/wt}; R=$GATE_RUNS
 W=$S/wt; P=$W/docs/maxusai/vision-suite/preflight
 IMG=${IMG:-maxusai/ollama:sync-0.40.19-fold}; WANT=${WANT:?WANT=the image stamp}
 RUN=${RUN:?RUN=canary-g<sha>}
-VOL=ollama_store_8tb; STORE=/mnt/8TB_SN850X_RAID1_BTRFS/opt/ollama/.ollama
+VOL=$GATE_STORE_VOLUME; STORE=$(docker volume inspect "$VOL" --format '{{.Options.device}}')
 CUR=ollama-canary-0419; PORT=11533
 PTX=/jitcache/mlx-ptx-sm120-fc344c98
 EXP=$R/expectations-0419-$RUN.toml
 # GPU_FIT: the host's GPU-fit helper (gpu_free, need_for, wait_fit), kept off the public fork, beside the results
 GPU_FIT=${GPU_FIT:-$R/tools/gpu-fit.sh}; . "$GPU_FIT" || { echo "### no GPU-fit helper at $GPU_FIT"; exit 2; }; mkdir -p "$S/jitcache"
 ts() { date '+%F %T'; }
-PROD=$(docker ps --format '{{.Names}}' | grep -E '^ollama-0\.40\.' | head -1)
+PROD=$(docker ps --format '{{.Names}}' | grep -E "$GATE_PROD_CONTAINER_RE" | head -1)
 prod_idle() { [ "$(docker logs --since 15m "$PROD" 2>&1 | grep -cE '"/api/(generate|chat)"|"/v1/chat')" = 0 ] \
-  && [ "$(curl -s --max-time 5 http://127.0.0.1:11497/api/ps | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("models",[])))' 2>/dev/null)" = 0 ]; }
+  && [ "$(curl -s --max-time 5 http://127.0.0.1:$GATE_PROD_PORT/api/ps | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("models",[])))' 2>/dev/null)" = 0 ]; }
 wait_prod() { local n=0; until prod_idle; do [ $n -ge 36 ] && { echo "### production not idle for 3 h; going on GPU0's fit check alone $(ts)"; return; }
   [ $((n % 6)) -eq 0 ] && echo "### waiting for production ($PROD) to be idle 15 min with nothing loaded: $1 $(ts)"; n=$((n+1)); sleep 300; done
   echo "### production idle: $1 $(ts)"; }
 unload() { for m in $(curl -s --max-time 5 http://127.0.0.1:$PORT/api/ps | python3 -c 'import json,sys; print(" ".join(m["name"] for m in json.load(sys.stdin).get("models",[])))'); do
   curl -s --max-time 120 http://127.0.0.1:$PORT/api/generate -d "{\"model\":\"$m\",\"keep_alive\":0}" >/dev/null; done; }
 cleanup() { docker logs "$CUR" > "$R/canary-0419-$RUN-runner.log" 2>&1; docker rm -f "$CUR" >/dev/null 2>&1
-  echo "### teardown $(ts) GPU0 $(nvidia-smi --query-gpu=memory.used --format=csv,noheader -i 0); ollama procs on GPU0: $(nvidia-smi -i 0 --query-compute-apps=pid,process_name --format=csv,noheader | grep -c 'ollama\|llama-server')"; }
+  echo "### teardown $(ts) GPU$GATE_GPU $(nvidia-smi --query-gpu=memory.used --format=csv,noheader -i $GATE_GPU); ollama procs on GPU$GATE_GPU: $(nvidia-smi -i $GATE_GPU --query-compute-apps=pid,process_name --format=csv,noheader | grep -c 'ollama\|llama-server')"; }
 
 echo "### CANARY-0419 $RUN start $(ts)"
 until docker image inspect "$IMG" >/dev/null 2>&1 || grep -q 'BUILD-0419 FAILED' $S/build-0419.log; do sleep 300; done
