@@ -4259,6 +4259,8 @@ model = "qwen2.5vl:3b-q4_K_M"
 #     ffn_down-31 2 inf, then the unindexed ffn_down 4,096 NaN;
 #   - =f16: FAIL 3/3, identical to auto. Production (v0.40.13-dynres): PASS 3/3.
 # So the launcher's f32 gate still closes the class at b12734. Record: tasks/upstream-sync-0.40.19.md.
+# Production after the deploy (0.40.19-dynres-0-gc59b254, 2026-12-03): PASS, healthy decode, slot clean after
+# (runs/preflight-cuda-0419-prod-gc59b254.json). Production runs without the node meter, so that run has no peak.
 
 [profiles.cuda-0-40-2]
 # The v0.40.2 fold (#460) moved both payload pins: llama.cpp b11081 -> b11351 (631109b34) and MLX
@@ -5372,6 +5374,9 @@ ladder = [68, 146, 578, 2306, 5186]
 #   gemma4 19, qwen35 13) and pixel budgets.
 # - Preflight: PASS=20 SKIP=9 (runs/preflight-cuda-0419-canary-gf63bedd.json), payload_pin 52f6e0247, nemotron
 #   pinned 3328 -> 3270, gemma4 560 -> 529. 908 is out of the patchset (retired by #505).
+# - Production after the deploy (0.40.19-dynres-0-gc59b254, the tag as a Go-only swap onto the fold image, payload
+#   hash-identical), 2026-12-03: PASS=21 SKIP=8 (runs/preflight-cuda-0419-prod-gc59b254.json). The canary's 9th skip
+#   was the poison probe, which [poison.cuda-0-40-19] now runs.
 # version_pattern admits the v0.40.19-dynres lineage only. The fold's interim builds stamp 0.40.16-dynres-N, which no
 # CUDA profile claims, so the canary measured them against a run-local copy (tasks/exp-0419.py).
 version_pattern = '^0\.40\.19-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
@@ -5563,6 +5568,8 @@ require_nonempty_thinking = true
 #   equal mlx-cuda-0-40-13's, prefixes 19, 13, 13.
 # - Preflight: PASS=11 SKIP=18 (runs/preflight-mlx-cuda-0419-canary-gf63bedd.json), mlx_payload_pin fc344c9 from the
 #   runner's engine-init line, 0 cudaMemcpy errors with both GPUs visible.
+# - Production after the deploy (0.40.19-dynres-0-gc59b254), 2026-12-03: PASS=11 SKIP=18
+#   (runs/preflight-mlx-cuda-0419-prod-gc59b254.json), all three ladders in tolerance, 0 cudaMemcpy errors.
 version_pattern = '^0\.40\.19-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
 mlx_build = "fc344c986c4169d99f76b5d95ae6b4a58a359a63"
 platform = "mlx-cuda"
