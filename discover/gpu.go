@@ -31,9 +31,10 @@ func GetSystemInfo() ml.SystemInfo {
 	}
 
 	return ml.SystemInfo{
-		TotalMemory: memInfo.TotalMemory,
-		FreeMemory:  memInfo.FreeMemory,
-		FreeSwap:    memInfo.FreeSwap,
+		TotalMemory:     memInfo.TotalMemory,
+		HostTotalMemory: memInfo.HostTotalMemory,
+		FreeMemory:      memInfo.FreeMemory,
+		FreeSwap:        memInfo.FreeSwap,
 	}
 }
 

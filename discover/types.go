@@ -12,8 +12,11 @@ import (
 
 type memInfo struct {
 	TotalMemory uint64 `json:"total_memory,omitempty"`
-	FreeMemory  uint64 `json:"free_memory,omitempty"`
-	FreeSwap    uint64 `json:"free_swap,omitempty"` // TODO split this out for system only
+	// HostTotalMemory is the host's physical memory, never replaced by a
+	// cgroup limit. See ml.SystemInfo.HostTotalMemory.
+	HostTotalMemory uint64 `json:"host_total_memory,omitempty"`
+	FreeMemory      uint64 `json:"free_memory,omitempty"`
+	FreeSwap        uint64 `json:"free_swap,omitempty"` // TODO split this out for system only
 }
 
 func LogDetails(devices []ml.DeviceInfo) {

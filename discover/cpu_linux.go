@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,23 +13,37 @@ import (
 	"github.com/ollama/ollama/format"
 )
 
+// cgroupRoot is where the process's cgroup v2 memory controller files are
+// read from. Inside a container with a cgroup namespace this is the
+// container's own cgroup.
+const cgroupRoot = "/sys/fs/cgroup"
+
 func GetCPUMem() (memInfo, error) {
 	mem, err := getCPUMem()
 	if err != nil {
 		return memInfo{}, err
 	}
-	return getCPUMemByCgroups(mem), nil
+	return getCPUMemByCgroups(mem, cgroupRoot), nil
 }
 
 func getCPUMem() (memInfo, error) {
-	var mem memInfo
-	var total, available, free, buffers, cached, freeSwap uint64
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
-		return mem, err
+		return memInfo{}, err
 	}
 	defer f.Close()
-	s := bufio.NewScanner(f)
+	return parseMeminfo(f)
+}
+
+// parseMeminfo reads /proc/meminfo content. HostTotalMemory is MemTotal and
+// stays that way: getCPUMemByCgroups may replace TotalMemory with a cgroup
+// limit, but the host's physical size is what tells a dedicated iGPU
+// carve-out apart from a pool shared with system RAM.
+func parseMeminfo(r io.Reader) (memInfo, error) {
+	var mem memInfo
+	var total, available, free, buffers, cached, freeSwap uint64
+	var err error
+	s := bufio.NewScanner(r)
 	for s.Scan() {
 		line := s.Text()
 		switch {
@@ -52,6 +67,7 @@ func getCPUMem() (memInfo, error) {
 		}
 	}
 	mem.TotalMemory = total * format.KibiByte
+	mem.HostTotalMemory = mem.TotalMemory
 	mem.FreeSwap = freeSwap * format.KibiByte
 	if available > 0 {
 		mem.FreeMemory = available * format.KibiByte
@@ -61,12 +77,15 @@ func getCPUMem() (memInfo, error) {
 	return mem, nil
 }
 
-func getCPUMemByCgroups(mem memInfo) memInfo {
-	total, err := getUint64ValueFromFile("/sys/fs/cgroup/memory.max")
+// getCPUMemByCgroups applies a cgroup v2 memory limit under root to TotalMemory
+// and FreeMemory. HostTotalMemory is left alone: a limit bounds what this
+// process may allocate, not how much RAM the host has.
+func getCPUMemByCgroups(mem memInfo, root string) memInfo {
+	total, err := getUint64ValueFromFile(filepath.Join(root, "memory.max"))
 	if err == nil {
 		mem.TotalMemory = total
 	}
-	used, err := getUint64ValueFromFile("/sys/fs/cgroup/memory.current")
+	used, err := getUint64ValueFromFile(filepath.Join(root, "memory.current"))
 	if err == nil {
 		mem.FreeMemory = mem.TotalMemory - used
 	}

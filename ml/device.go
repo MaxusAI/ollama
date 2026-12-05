@@ -82,8 +82,15 @@ type DeviceInfo struct {
 }
 
 type SystemInfo struct {
-	// TotalMemory is the total amount of system memory
+	// TotalMemory is the total amount of system memory available to this
+	// process. On Linux a cgroup memory limit replaces the host figure.
 	TotalMemory uint64 `json:"total_memory,omitempty"`
+
+	// HostTotalMemory is the physical memory the OS reports for the whole
+	// host, before any cgroup limit is applied. Use it to reason about how
+	// device memory relates to host RAM; use TotalMemory and FreeMemory for
+	// what this process may allocate. Zero means unknown.
+	HostTotalMemory uint64 `json:"host_total_memory,omitempty"`
 
 	// FreeMemory is the amount of memory currently available on the system for loading models
 	FreeMemory uint64 `json:"free_memory,omitempty"`
