@@ -147,6 +147,137 @@ The guard-page gate ran the six variants of the v0.40.19 fold on b12973 + 805 + 
 - **The MLX runner** on the merged scheduler: the two-pass format cells, the `num_ctx` ladder, and a forced OOM.
 - **Projector cases**: diff the mtmd projector code of every served model between b12734 and b12973.
 
+## gfx1151 (`amd-server`, 2026-12-05)
+
+**The setup.**
+- Image: `maxusai-ollama:0.40.19-dynres-5-g163369c-rocm7-gfx1151`, built with `Dockerfile.rocm` on
+  `rocm/dev-ubuntu-24.04:7.2.4-complete` at `163369cb0`. The later commits, up to `8649b83ec`, are docs and gate
+  drivers.
+- llama-server: commit `59b716523` (b12973).
+- A payload-only arm: `main` (`4a2d166cc`) with `LLAMA_CPP_VERSION` b12973 and nothing else, as
+  `0.40.19-dynres-4-g4642485`. It is a local commit, not pushed. Its native libraries are byte-identical to the fold
+  image's, so gate 6 separates the Go merge from the payload.
+- The canary ran in production's environment: f16 KV, flash attention on, two-pass, and two slots
+  (`OLLAMA_NUM_PARALLEL=2`). It served a hard-linked clone of production's store.
+- gfx1151 serves GGUF through llama-server, so the MLX tests do not run here.
+
+**The results.**
+- **Gate 3, 903 under hipcc at b12973.**
+  - With all eight patches applied, `mmq.cu` compiles with no errors.
+  - The padding mutation fails on the guard's `static_assert` in all ten tables, `rdna3_5` among them, with no
+    syntax errors. So `8d19519d4`'s few-row WMMA path is covered.
+  - Restored, it compiles.
+- **Gate 4.** 16 of the 51 native libraries differ from the v0.40.19 fold image's. 801's marker is in `libmtmd`.
+- **Gate 5, `rocm7-0-40-21`.**
+  - All 24 ladder values and the three prefixes are byte-identical to `rocm7-0-40-19`'s.
+  - Preflight `--quality` passes with PASS=27 SKIP=5 (`runs/preflight-rocm7-0421-canary-g163369c.json`). Every
+    check's summary equals v0.40.19's, except the version, pin and image lines and `think_format`'s token counts.
+  - 801 works when its variable is set and is inert when it is unset. Unset, it logs nothing over the preflight
+    run. With `OLLAMA_CLIP_NODE_STATS=inp_pos`, it meters that node on one nemotron3 image.
+- **`think_format` thinks longer, and the payload does it.** The probe samples at temperature 0, so these are
+  behaviour moves, not draws. All three still end in valid JSON, inside `num_predict` 4000.
+
+| arch | v0.40.19 (`0.40.16-dynres-7-gf63bedd`) | fold | payload-only |
+|---|---|---|---|
+| `nemotron_h_omni` | 1052 | 2021 | 2021 |
+| `gemma4` | 130 | 180 | 180 |
+| `qwen35` | 279 | 280 | 280 |
+
+  The payload-only image gives the fold's counts exactly, and a second run of the fold image repeats them. So the
+  move comes from b12973, not from the `routes.go` changes (`0af46ed42`, `JSONDocument`).
+- **Gate 6, think-off on four models.** The protocol is v0.40.19's: a cold server per cell and one greedy run per
+  cell. `r0421a_` is the fold image, `r0421c_` the payload-only image, and `r0419a_` v0.40.19's recorded cells.
+
+| model | the Go merge alone (`r0421c_` → `r0421a_`) | the whole fold, against v0.40.19 (`r0419a_` → `r0421a_`): fold : v0.40.19 : neutral |
+|---|---|---|
+| nemotron3 | 0 of 1011 cells differ | 59 of 1012; 11 : 22 : 2 |
+| gemma4:26b-a4b | 0 of 1007 | 44 of 1007; 2 : 4 : 1 |
+| gemma4:31b | 0 of 1013 | 38 of 1013; 0 : 6 : 2 |
+| qwen3.8 | 0 of 1004 | 53 of 1004; 3 : 6 : 5 |
+
+- **The Go merge moves no think-off cell here.** Every score is byte-identical between the two images.
+- **Every model finishes all 27 cases** with `stop` and valid JSON.
+- **The moves lean toward v0.40.19 this time.** At v0.40.19 they leaned the fold's way (24 : 20, 2 : 2, 4 : 0,
+  6 : 4). Most of the weight is in four cells. In three of them, v0.40.19 is the only payload since v0.40.5 that got
+  the cell right, and b12973 returns it to its earlier value. The fourth has flipped at every payload:
+
+| cell (IoU declared) | v0.40.5 | v0.40.13 | v0.40.16 | v0.40.19 | fold |
+|---|---|---|---|---|---|
+| nemotron3 `bbox_contract_real_1img` | 0.165 | 0.164 | 0.168 | 0.872 | 0.17 |
+| nemotron3 `bbox_contract_reasoning` | 0.19 | 0.22 | 0.22 | 0.829 | 0.191 |
+| gemma4:26b `bboxm_free_noanc_pos` | 0.043 | 0.043 | 0.043 | 0.68 | 0.043 |
+| gemma4:31b `bbox_contract_pinned` | 0.044 | 0.849 | 0.044 | 0.847 | 0.044 |
+
+  - The gemma4 cells are y-first answers (`norm1000/yxyx`).
+  - The nemotron3 cells still declare `real` validly, and all 6 boxes land as `norm1000/xyxy` (6 best-fit hits). So
+    the boxes are right in a frame other than the one declared.
+  - These are single greedy paths, so read them as a build's behaviour, not as a rate.
+- **Two moves are new against every earlier fold:**
+  - nemotron3 `scene_single_anchored`: mean IoU 0.81 → 0.54. It was 0.79–0.81 from v0.40.5 to v0.40.19.
+  - gemma4:31b `bbox_contract`: declared IoU 0.96 → 0.85. It was 0.96 from v0.40.5 to v0.40.19.
+- **The rest are IoU ticks of ±0.01–0.04 in both directions.**
+- **Think-on.** The fold's cells (`r0421on_`) are compared with v0.40.19's (`r0419on_`). Both arms use the #477
+  protocol: a ladder from 8192 to 65536, with a cold server for each model and rung, in production's environment.
+
+| model | sampling | cells that differ | quality: fold : v0.40.19 : neutral | ladder |
+|---|---|---|---|---|
+| nemotron3 | sampled (no card), so read it as a rate | 232 of 1016 | 46 : 21 : 38 | 7 tests capped at 16384; all finish at 32768 |
+| gemma4:31b | greedy (card) | 78 of 1013 | 1 : 2 : 0 | all finish at 16384 |
+| qwen3.8, first run | sampled (no card) | 109 of 1003 | 8 : 27 : 6 | all finish at 16384 |
+| qwen3.8, second run (`r0421on2_`) | sampled (no card) | 119 of 1006 | 21 : 17 : 14 | all finish at 16384 |
+| gemma4:26b-a4b | greedy (card) | 110 of 1009 | 1 : 0 : 0 | 3 tests capped at 16384; all finish at 32768 |
+
+- **The loop gate passes.** No model leaves a test unconverged, and no test needs the third rung. At v0.40.19,
+  gemma4:26b needed it once. All 27 cases end in `stop` with valid JSON on every model.
+- **gemma4's quality moves are single greedy cells.**
+  - 26b: `scene_single_anchored` mean IoU 0.79 → 0.97.
+  - 31b: `bbox_contract_adv_real` 0.044 → 0.033, a case it already fails, and one tick of +0.005.
+- **nemotron3's 46 : 21 lies inside its fold-to-fold spread:** 18 : 56, 45 : 29, 39 : 30 and 23 : 41 at v0.40.5
+  to v0.40.19.
+- **qwen3.8's first-run lean was a draw.** The first run leaned toward v0.40.19 (8 : 27; mean declared IoU over its
+  20 box tests 0.955, against 0.960–0.963 at v0.40.13 to v0.40.19). A second sampled run of the same image leans the
+  other way (21 : 17; mean declared IoU 0.960). The two runs differ in 119 of 1006 cells, with quality moves of
+  24 : 15 between them: about as much as either differs from v0.40.19.
+
+**Qwen4 (`qwen4:35b-a3b-q4_K_M`) on the fold image.**
+- **v0.40.19 refuses it, as expected.** Production's image fails at load with `unknown pre-tokenizer type: 'qwen4'`.
+- **The pulled GGUF's arch is `qwen4exp`.** So it takes `visionServerArgs`' default branch, as the section above
+  expects: the launch has no `--image-min-tokens`, and llama.cpp logs that Qwen-VL grounding needs at least 1024.
+- **`draft-mtp` starts, and llama.cpp#30860 does not reach gfx1151.**
+  - llama-server gets `--spec-type draft-mtp --spec-draft-n-max 4` and builds the MTP draft context from the
+    model's own head.
+  - All four requests below run with no `GGML_ASSERT`.
+  - Draft acceptance is 37–39% per request, with a mean accepted length of 2.5.
+- **The smoke test** uses one large scene image, with think off and think on. The model was cold for the first
+  request and loaded in 35.4 s.
+
+| request | prompt tokens | prompt time | generation | result |
+|---|---|---|---|---|
+| describe, think off | 2072 | 3.15 s | 52.4 tok/s | `stop` |
+| describe, think on | 2071 | 2.90 s | 56.7 tok/s | `stop` |
+| ground 6 labels (JSON schema, norm-1000), think off | 2132 | 3.03 s | 54.7 tok/s | 6 of 6, mean IoU 0.983 |
+| the same, think on | 2131 | 3.07 s | 55.2 tok/s | 6 of 6, mean IoU 0.981 |
+
+  The image is above the 1024-token floor on its own, so this test does not exercise the missing floor. Small
+  images would.
+- **The registry checks only the version's numeric part.**
+  - An API pull from the canary got `412: The model you are attempting to pull requires a newer version of Ollama`,
+    because the stamp is `0.40.19-dynres-5-…`.
+  - With upstream v0.40.21's own token flow (`server/auth.go`) and a throwaway key, changing only the version in the
+    User-Agent: `0.40.21`, `0.40.21-dynres`, `0.40.21-dynres-0-g8649b83`, `0.40.21-rc0` and `0.40.22-dynres-0-g…`
+    all get the manifest. `0.40.19-dynres-5-g163369c` gets the 412.
+  - So once the fold is tagged `v0.40.21-dynres`, registry pulls of Qwen4 work. A build made before the tag cannot
+    pull it.
+
+**llama.cpp#33603 (#31617, in b12973).** The issue reports a ~19% HIP prompt-processing regression on gfx1151 from
+`278a89cb7`.
+- **The measurement:** `278a89cb7` against its parent `dd099a6bf`, each in an otherwise identical fork build, with
+  `-b`/`-ub` 2048, flash attention on, and 3 alternating runs per arm.
+- **The result:** on qwen3.8, qwen3.6, nemotron3 and gemma4, every text prompt from 6.7k to 38.9k tokens is within
+  −1.1% to +0.3%.
+- **What it does not cover:** the report's qwen4exp, `-ub 1024` and 66k prompt. Those two builds predate the `qwen4`
+  pre-tokenizer, so Qwen4 itself cannot run on them.
+
 ## Open
 
 - gfx1151 and Metal legs run on their own hosts once the CUDA image exists.
