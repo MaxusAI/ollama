@@ -1,0 +1,114 @@
+# TASK: fold upstream v0.40.21
+
+Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (2026-12-04) folds onto `main` at
+`4a2d166cc`: the v0.40.19-dynres tag (`c59b25413`), the deploy docs for gfx1151 (#521) and the CUDA host (#522).
+- **Size:** v0.40.19..v0.40.21 is 43 commits, 150 files, +13,607/−1,452. It takes v0.40.20 (39 commits) on the way.
+- **Where:** branch `task/upstream-sync-0.40.21`, on the CUDA host (`ai-server/mlx-cuda`).
+- **Why now:** v0.40.21 is upstream's latest final release and serves Qwen4-35B-A3B (`qwen4`). On the GGUF path
+  that model needs b12973: llama.cpp's 74e7f4465 changes the `qwen4exp` graph, vocabulary and chat parsing for it.
+  The fork's v0.40.19 payload (b12734) predates that commit.
+- **What upstream brings:**
+  - models: Qwen4-35B-A3B (5b221ce2b on MLX, b12973 on llama.cpp); Molmo 3 on MLX, which the release notes say is
+    Apple silicon only for now (b5f0eb268); Medgemma 2;
+  - gemma4 on MLX honours larger declared image budgets (11149476d, #20054): **this meets the fork's image budget
+    work** (below);
+  - MLX keeps a chat's restore points unless memory is short (d0e848237), and batches Inkling speculative
+    verification on Metal (97e8bebfd);
+  - Gemma 4 tool-call parsing repairs (#20046, #20049), OpenAI-compatible completion changes, `ollama show`
+    licenses, sm120 in the Windows-on-Arm CUDA preset;
+  - `ollama launch` and app work, which the server does not use.
+
+## Status (2026-12-05)
+
+| gate | state |
+|---|---|
+| 1, the merge | **sized, not started**: a trial merge of v0.40.21 onto `4a2d166cc` conflicts in 10 files (below), then was aborted |
+| 2, docs and paths | not started |
+| 3, the patch series | **applies**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`, no re-cut. Not yet built; the compile, mutation and guard-page gates for 903 have not run |
+| 4, image | not started |
+| 5, preflight | not started; needs `cuda-0-40-21` / `mlx-cuda-0-40-21` profiles, each with its own `[poison.*]` entry |
+| 6, campaigns | not started |
+| deploy | not started |
+
+## Native inputs
+
+| input | v0.40.19 fold | v0.40.21 |
+|---|---|---|
+| `LLAMA_CPP_VERSION` | b12734 | **b12973** (`59b716523`; b12910 at v0.40.20) |
+| `MLX_VERSION` | `fc344c98` | **`6a4891e5`** (v0.40.20) |
+| `MLX_C_VERSION` | `a26f2d58` | `a26f2d58` (unchanged) |
+
+- **llama.cpp b12734..b12973** is 239 commits: 4 in `tools/mtmd`, 37 in `ggml-cuda` (11 flash-attention, 5 MMQ).
+  Those that touch what the fork serves:
+  - 74e7f4465, `qwen4exp` for Qwen4-35B-A3B. Its vision tower converts as "an unmodified Qwen3-VL ViT"
+    (`conversion/qwen4exp.py`), so it runs on mtmd's existing Qwen3-VL projector; no `tools/mtmd` change.
+  - 11 flash-attention commits, among them 5b1ba66b5 and 386e41466 (K/V read through `kv_rows`), 786da8594 (`ncols2`
+    selection for MMA FA) and aa631e031 (FA bias API, also in `tools/mtmd`): gemma4's loop gate runs again.
+  - 5 MMQ commits, among them 2a8bf0f59 (NVFP4 MMQ y-scale over-read in the stream-k fixup) and 94f17f659 (few-row
+    MMQ for NVFP4): the code 903 guards.
+  - 09c141064 and 3fcb10c06, BF16 `src1` in `MUL_MAT` / `MUL_MAT_ID` and the matching `supports_op` checks.
+- **MLX fc344c98..6a4891e5** is 114 commits over 226 files, 45 of them CUDA. Among them: bd2d1fb4 (looped row
+  reductions across blocks), 52e02c58 (merged-axes overflow in reduce), 8e98fb8a (fused SDPA for causal head_dim 256
+  at 512 to 1023 query rows), 07fff01c (CPU accumulation precision in fp quantized matmul) and 96ee1b3f (a CUDA graph
+  hang with older drivers). Check each kernel fix against the served models' dimensions before attributing a moved
+  cell to it.
+
+## The trial merge
+
+`git merge --no-commit v0.40.21` onto `4a2d166cc`: 9 content conflicts and 1 modify/delete, in two areas.
+
+| file | hunks | area |
+|---|---|---|
+| `mlxrunner/client.go` | 2 | the fork's MLX runner on upstream's batch scheduler (ported in the v0.40.19 fold) |
+| `mlxrunner/pipeline.go` | 3 | same |
+| `mlxrunner/scheduler.go` | 2 | same |
+| `mlxrunner/speculate.go` | 1 | same |
+| `server/routes.go` | 2 | same, plus upstream's server changes |
+| `mlxrunner/model/gemma4/media.go` | 1 | gemma4 MLX vision: upstream's #20054 against the fork's budget work |
+| `mlxrunner/model/gemma4/media_test.go` | 2 | same |
+| `mlxrunner/model/gemma4/vision.go` | 2 | same |
+| `mlxrunner/model/gemma4/vision_test.go` | 2 | same |
+| `mlxrunner/model/gemma4/process_image.go` | modify/delete | the fork deleted it; #20054 adds 3 lines to it |
+
+- **#20054 cannot be taken as text.** It reads `vision_soft_tokens_per_image` from a checkpoint's config and, when
+  it exceeds the default 280, skips smaller budgets in `dynamicVisionTargetSize`. The fork has no such function: the
+  v0.40.19 merge (`76fbac998`) dropped `process_image.go`, and gemma4 on MLX sizes images per request through
+  `PrepareMediaWithBudget` and `llm.BudgetFillSize` (ADR 0008). The resolution decides whether a declared
+  checkpoint budget becomes a floor under the request's budget, and the gemma4 MLX goldens and ladders decide
+  whether anything moved.
+- **The runner conflicts** come mostly from 641fe1b18 (Molmo 3 grounding, #20131), which touches all five files.
+  b5f0eb268 (Molmo 3 on MLX) adds to `pipeline.go`, 07798c63e (a test fake) to `scheduler.go`, and `routes.go`
+  also takes ce94980ea, 83931ae4e and 0af46ed42 (completion chunks after a parser error).
+
+## Qwen4 on this fork
+
+- **CUDA serves it through llama.cpp.** The library's `qwen4:35b-a3b-q4_K_M` (also `35b-a3b` and `latest`) ships a
+  33.60 GiB model layer and a 0.84 GiB projector layer (public registry manifests, read 2026-12-05). The projector
+  is Qwen3-VL's (above).
+- **MLX carries no Qwen4 vision in v0.40.21.** `mlxrunner/model/qwen4_exp` registers
+  `Qwen4MoeForConditionalGeneration` with no vision module, so on MLX the model is text-only.
+- **No image token floor reaches it.** `visionServerArgs` gives the Qwen-VL arches (qwen2vl to qwen35moe) the
+  1024-token `--image-min-tokens` floor that mtmd asks for, and gemma4 and nemotron_h_omni a full budget. Qwen4's
+  GGUF arch is `qwen4exp` (to confirm on the pulled file), which takes the default branch and gets neither, so its
+  Qwen3-VL projector runs at mtmd's own 8 to 4096 tokens unless the projector's metadata sets limits. Upstream's
+  v0.40.21 (`qwenVLServerArgs`) leaves it out too. Adding `qwen4exp` to that case is a separate change with its own
+  ladder, not part of this fold.
+- **Pull it with the stock client.** The fold's interim builds stamp `0.40.19-dynres-N`. If the library requires
+  0.40.21 for `qwen4`, an interim build cannot pull it; pull with upstream's own 0.40.21 into the same store.
+
+## What the gates must re-measure
+
+- **The build stamp claims the wrong profile.** After the merge, `scripts/env.sh` stamps the fold's builds
+  `0.40.19-dynres-N-g<sha>`, which `cuda-0-40-19`'s version pattern claims, with b12734 and `fc344c98` as its pins.
+  The canary measures against a run-local profile copy, as `tasks/exp-0419.py` did, until `cuda-0-40-21` exists.
+- **gemma4 MLX vision**, for the #20054 resolution: goldens, ladders and the 004 budget fill on both MLX hosts.
+- **gemma4 loops**: the full think-on ladder, for the flash-attention commits.
+- **903**: compile, mutation and guard-page gates at b12973, for the MMQ commits.
+- **qwen2.5vl**: the poison probe, now a profile entry; `cuda-0-40-21` must carry its own.
+- **The MLX runner** on the merged scheduler: the two-pass format cells, the `num_ctx` ladder, and a forced OOM.
+- **Projector cases**: diff the mtmd projector code of every served model between b12734 and b12973.
+
+## Open
+
+- gfx1151 and Metal legs run on their own hosts once the CUDA image exists.
+- Whether Qwen4 joins the served set, and its preflight rows, is the maintainer's call after the fold.
