@@ -45,7 +45,10 @@ docker run --rm --name mlxtest-0421 --gpus "\"device=$GATE_GPU\"" -u 1000:1000 \
   golang:1.26 sh -c 'if ldd /src/build/lib/ollama/mlx_cuda_v13/libmlx.so | grep "not found"; then echo "### libmlx.so has unresolved dependencies"; exit 3; fi
     go test -count=1 -timeout 60m -v ./mlx/... ./mlxrunner/... 2>&1' > "$LOG" 2>&1
 rc=$?
-echo "### go test rc=$rc $(ts): packages ok $(grep -c '^ok ' $LOG), FAIL $(grep -c '^FAIL' $LOG); tests PASS $(grep -c -- '--- PASS' $LOG), FAIL $(grep -c -- '--- FAIL' $LOG), SKIP $(grep -c -- '--- SKIP' $LOG)"
+# Packages end in "ok  <TAB>pkg" or "FAIL<TAB>pkg"; a bare "FAIL" line precedes each failing package and ends the run, so
+# '^FAIL' alone counts a failing package twice plus one (the v0.40.21 run read 13 for 6). Top-level tests start the line;
+# subtests are indented.
+echo "### go test rc=$rc $(ts): packages ok $(grep -cE '^ok[[:space:]]' $LOG), FAIL $(grep -cE '^FAIL[[:space:]]' $LOG); top-level tests PASS $(grep -c -- '^--- PASS' $LOG), FAIL $(grep -c -- '^--- FAIL' $LOG); all FAIL lines $(grep -c -- '--- FAIL' $LOG), SKIP $(grep -c -- '--- SKIP' $LOG)"
 grep -- '--- FAIL' "$LOG" | head -20
 noload=$(grep -c 'failed to load MLX dynamic library' "$LOG")
 echo "### MLX load failures: $noload"

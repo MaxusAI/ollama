@@ -119,6 +119,83 @@ The guard-page gate ran the six variants of the v0.40.19 fold on b12973 + 805 + 
   them, `fu_nvfp4_w4a8_id150`, faulted in 2 of 3 runs (3 of 3 at b12734). The fused kernel is reached as at
   b12734, `fu_id17b` now in both of its tests.
 
+## MLX tests: the six reds shared with v0.40.19
+
+`tasks/mlxtest-0421.sh` (GPU0, 2026-12-06 01:05-01:21) loaded MLX and failed 7 top-level tests in 6 packages, 22 FAIL
+lines counting subtests. Its summary printed "FAIL 13" packages because `^FAIL` also matched the bare `FAIL` lines;
+the count is fixed. `TestMolmoGroundedChunkedPrefill` is the fold's, fixed in `1b2504d8d`. The other six are the ones
+the v0.40.19 record proved upstream's on upstream's own tree; that fold's two flaky tests (`TestDecodeBlockDraft`,
+`TestOrderedWindowAppendsInPlace`) passed here. That record filed the six as "upstream's tests meeting CUDA's
+numerics". They have three causes, and one of them is a kernel bug.
+
+**Method.** A host-only probe (2026-12-06 08:55-09:31) ran the six twice each (`-count=2`):
+- trees: the fold (`1b2504d8d`) and stock v0.40.21 (`e0e730131`);
+- payload: the fold's. Its MLX is `6a4891e5`, and its MLX-C carries upstream's two patches; the fork adds no MLX or
+  MLX-C patch of its own;
+- GPUs: an RTX 2080 Ti (sm_75, which has no TF32 and no native bf16 arithmetic) and the RTX PRO 6000 (sm_120);
+- a third arm on sm_120 with `MLX_ENABLE_TF32=0`.
+
+The predictions were written into the probe before it ran. One was wrong (below).
+
+| test | sm_75 | sm_120 | sm_120, TF32 off | cause |
+|---|---|---|---|---|
+| `TestMamba2ScanSoftplusExtremes` | FAIL 2 | FAIL 2 | FAIL 2 | kernel bug |
+| `TestConvolutionOracle` (dflash) | PASS 2 | FAIL 2 | FAIL 2 | bf16 contraction |
+| `TestConvolutionCompiledMatchesEager` (dflash) | PASS 2 | FAIL 2 | FAIL 2 | bf16 contraction |
+| `TestDraftCompiledStepsMatchEager` (inkling2) | PASS 2 | FAIL 2 | FAIL 2 | bf16 contraction |
+| `TestBatchMatchesIndividualDecisions` (laya) | PASS 2 | FAIL 2 | PASS 2 | TF32 |
+| `TestEncoderBlocksMatchWhole` (lfm3audio) | PASS 2 | FAIL 2 | PASS 2 | TF32 |
+
+Every cell holds for both trees: on each GPU the fold and stock print the same assertion lines (sorted and
+deduplicated, the sets hash the same). The sm_120 set is the overnight full run's. Turning TF32 off removes exactly
+the laya and lfm3audio lines and changes no other line.
+
+- **Mamba2: the CUDA scan has an unstable softplus. This is a bug, and it is upstream's.**
+  - The CUDA translation in `mlx/mamba2_scan.go` (#18657, 2026-10-13) computes `logf(1.0f + expf(dt_raw))`.
+  - The Metal source got `max(dt_raw, 0) + log1p(exp(-abs(dt_raw)))` two days later in #19030, together with this
+    test. The CUDA string was not updated, and upstream `main` (`5823000cf`, 2026-12-04) still has it.
+  - Above about 88.7, `expf` overflows: dt becomes inf, and the decay `exp(inf * 0)` becomes NaN. The NaN then stays
+    in that head's state for the rest of the sequence. Below about -17, `1 + exp` rounds to 1 and dt to 0.
+  - Only state 32 fails, because the graph fallback (state 31) uses MLX's `Softplus`.
+  - The stable form in the CUDA string (two lines) passes all seven Mamba2 tests, twice, on both GPUs. The fix legs
+    used a fresh kernel cache, so the old kernel could not be served.
+  - Reach: `nn.Mamba2Scan`, which only `nemotron_h` calls on the MLX engine. The served nemotron models are GGUF, so
+    nothing served runs this kernel today.
+- **TF32: the two tests lack the opt-out that upstream's other packages carry.**
+  - MLX's CUDA backend defaults `MLX_ENABLE_TF32` to 1. Float32 matmuls then run as `CUBLAS_COMPUTE_32F_FAST_TF32`,
+    and float32 convolutions run on tensor cores.
+  - Upstream's other path-equality tests set it to 0 before MLX caches the mode: in `TestMain` in lfm3speech, molmo3
+    and ripple, and per test in phonon. laya's `newModel` sets it at load ("Laya needs extra precision").
+  - The laya test builds `Model{}` directly, and the lfm3audio package has no `TestMain`. Both therefore compare two
+    float32 paths under TF32, against 1e-5.
+  - For laya this affects the test only. The lfm3audio encoder runs under TF32 in any process where nothing turned
+    it off. Neither model is served here.
+- **bf16 contraction: compiled kernels round a multiply-add once.**
+  - MLX compiles fused kernels with NVRTC and no `--fmad=false` (unchanged on MLX `main`). So a bf16 multiply and
+    the add after it can become one `fma.rn.bf16`, while the eager ops round the product to bf16 first.
+  - In the cached sm_120 SASS, all 682 `HFMA2.BF16_V2` in the dflash convolution kernel are `a*b + c` on registers,
+    and no separate bf16 multiply or add is left. The inkling2 gated-state kernel has 196 such FMAs beside its plain
+    `HMUL2.BF16` and `HADD2.BF16`.
+  - An emulation that rounds each multiply-add once reproduces the oracle's first mismatch exactly at all eight
+    lengths: index 4, -0.1494140625 against -0.1484375.
+  - sm_75 has no bf16 arithmetic: it computes in float32 and converts back, so it passes.
+  - The tests' premise, that compiled steps "keep the rounding of the separate ops they replace", holds on Metal and
+    on sm_75, not on sm_80 and later.
+  - Effect: one bf16 ulp in two draft heads (DFlash2 and Inkling 2's draft). The target model verifies their
+    proposals, so output does not change.
+- **The wrong prediction.** The probe predicted that inkling2 would fail on both GPUs through float32 contraction. Its test inputs
+  are bf16 (`draftTestValues` ends in `AsType(DTypeBFloat16)`), so it is the bf16 case, and the sm_75 pass fits that.
+
+None of the six blocks the fold: they fail the same way on stock upstream, and none is on a served path. Upstream
+could take three changes; none is filed, and posting needs the maintainer's word:
+- the two-line Mamba2 fix, with its own test as the regression test;
+- `TestMain` TF32 opt-outs in the laya and lfm3audio test packages;
+- for the contraction, either a CUDA tolerance of one bf16 ulp in the three tests, or `--fmad=false` in MLX's
+  NVRTC options. The second is an MLX change, and its speed cost needs measuring.
+
+Results, probe scripts, the fix's diff and the SASS: `preflight-runs/mlxreds-0421/` on the CUDA host's mirror (not in
+this repo).
+
 ## Qwen4 on this fork
 
 - **CUDA serves it through llama.cpp.** The library's `qwen4:35b-a3b-q4_K_M` (also `35b-a3b` and `latest`) ships a
