@@ -2057,10 +2057,11 @@ class TestMetalProfilesForTheV0413Fold(unittest.TestCase):
 
 class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
     """ADR 0011 and ADR 0032 on gfx1151. The v0.40.5 fold (#498) moves llama.cpp b11351 -> b11669, the v0.40.13
-    fold (#501) moves it on to b11963, the v0.40.16 fold (#508) to b12177 and the v0.40.19 fold (#517) to b12734, so
-    each lineage gets its own profile: rocm7-0-40-5 (measured on 0.40.3-dynres-17-g3a80cc3), rocm7-0-40-13
-    (0.40.3-dynres-21-g833a5d2), rocm7-0-40-16 (0.40.13-dynres-8-ga774f7a) and rocm7-0-40-19
-    (0.40.16-dynres-7-gf63bedd), all through run-local expectations copies.
+    fold (#501) moves it on to b11963, the v0.40.16 fold (#508) to b12177, the v0.40.19 fold (#517) to b12734 and the
+    v0.40.21 fold (#523) to b12973, so each lineage gets its own profile: rocm7-0-40-5 (measured on
+    0.40.3-dynres-17-g3a80cc3), rocm7-0-40-13 (0.40.3-dynres-21-g833a5d2), rocm7-0-40-16 (0.40.13-dynres-8-ga774f7a),
+    rocm7-0-40-19 (0.40.16-dynres-7-gf63bedd) and rocm7-0-40-21 (0.40.19-dynres-5-g163369c), all through run-local
+    expectations copies.
 
     The folds' interim stamps (0.40.3-dynres-N) cannot be told from v0.40.3 builds by version alone, so rocm7-0-40-2
     keeps them; payload_pin is what stops a newer payload from passing there. The CUDA host's sibling is
@@ -2068,16 +2069,17 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
     """
 
     PIN = {"rocm7-0-40-5": "620d2225c", "rocm7-0-40-13": "39febd2ad", "rocm7-0-40-16": "6c01da627",
-           "rocm7-0-40-19": "52f6e0247"}
+           "rocm7-0-40-19": "52f6e0247", "rocm7-0-40-21": "59b716523"}
     PREDECESSOR = {"rocm7-0-40-5": "rocm7-0-40-2", "rocm7-0-40-13": "rocm7-0-40-5", "rocm7-0-40-16": "rocm7-0-40-13",
-                   "rocm7-0-40-19": "rocm7-0-40-16"}
+                   "rocm7-0-40-19": "rocm7-0-40-16", "rocm7-0-40-21": "rocm7-0-40-19"}
     MEASURED_ON = {"rocm7-0-40-5": "2026-11-03", "rocm7-0-40-13": "2026-11-03", "rocm7-0-40-16": "2026-11-14",
-                   "rocm7-0-40-19": "2026-12-02"}
+                   "rocm7-0-40-19": "2026-12-02", "rocm7-0-40-21": "2026-12-05"}
     ADMIT = {
         "rocm7-0-40-5": ("0.40.5-dynres-0-gabcdef0", "0.40.5-dynres-3-g1234567", "0.40.5-dynres.1-0-gabcdef0"),
         "rocm7-0-40-13": ("0.40.13-dynres-0-gabcdef0", "0.40.13-dynres-3-g1234567", "0.40.13-dynres.1-0-gabcdef0"),
         "rocm7-0-40-16": ("0.40.16-dynres-0-gabcdef0", "0.40.16-dynres-3-g1234567", "0.40.16-dynres.1-0-gabcdef0"),
         "rocm7-0-40-19": ("0.40.19-dynres-0-gabcdef0", "0.40.19-dynres-3-g1234567", "0.40.19-dynres.1-0-gabcdef0"),
+        "rocm7-0-40-21": ("0.40.21-dynres-0-gabcdef0", "0.40.21-dynres-3-g1234567", "0.40.21-dynres.1-0-gabcdef0"),
     }
     REJECT = (
         "0.40.3-dynres-17-g3a80cc3",       # the v0.40.5 fold's interim build: rocm7-0-40-2 claims it
@@ -2086,7 +2088,8 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
         "0.40.5-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
         "0.40.14-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
         "0.40.17-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
-        "0.40.20-dynres-0-gabcdef0",       # the next upstream release: measure first
+        "0.40.20-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
+        "0.40.22-dynres-0-gabcdef0",       # the next upstream release: measure first
     )
 
     @classmethod
@@ -2113,6 +2116,8 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
         self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.13-dynres-8-ga774f7a")[0], "rocm7-0-40-13")
         # and the v0.40.19 fold's on the v0.40.16 lineage, so rocm7-0-40-16 keeps it (its pin rejects b12734)
         self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.16-dynres-7-gf63bedd")[0], "rocm7-0-40-16")
+        # and the v0.40.21 fold's on the v0.40.19 lineage, so rocm7-0-40-19 keeps it (its pin rejects b12973)
+        self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.19-dynres-5-g163369c")[0], "rocm7-0-40-19")
 
     def test_the_payload_pins(self):
         for pid, pin in self.PIN.items():
