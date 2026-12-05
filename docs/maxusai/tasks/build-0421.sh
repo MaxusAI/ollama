@@ -1,0 +1,33 @@
+#!/bin/bash
+# Gate 4 of the v0.40.21 fold: the CUDA image, a full build of the fold branch's HEAD (W) with the host's buildx
+# builder, loaded as TAG. It refuses a dirty worktree and a build disk below MINFREE_GB, then checks what came out:
+# the stamp equals scripts/env.sh's VERSION, llama-server reports b12973's commit, and the MLX library names the
+# pinned MLX commit.
+# Host values (the builder, the results directory on the build disk) come from a private env file kept on the host,
+# not in this public fork; gate-host.env.example names them.
+set -u
+GATE_HOST_ENV=${GATE_HOST_ENV:-$HOME/.config/maxusai/gate-host.env}
+. "$GATE_HOST_ENV" || { echo "### no gate host env at $GATE_HOST_ENV"; exit 2; }
+for v in GATE_BUILDER GATE_RUNS; do [ -n "${!v:-}" ] || { echo "### $GATE_HOST_ENV sets no $v"; exit 2; }; done
+S=${S:?S=the fold task directory, holding the worktree at \$S/wt}; W=${W:-$S/wt}
+TAG=${TAG:-maxusai/ollama:sync-0.40.21-fold}; MINFREE_GB=${MINFREE_GB:-55}
+WANT_LLAMA=${WANT_LLAMA:-59b716523}; WANT_MLX=${WANT_MLX:-6a4891e}
+ts() { date '+%F %T'; }
+die() { echo "### BUILD-0421 FAILED $(ts): $*"; exit 1; }
+cd "$W" || die "cd $W"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "$W has uncommitted changes"
+[ "$(cat LLAMA_CPP_VERSION)" = b12973 ] || die "LLAMA_CPP_VERSION is $(cat LLAMA_CPP_VERSION), not b12973"
+free=$(df --output=avail -BG "$GATE_RUNS" | tail -1 | tr -dc 0-9)
+[ "$free" -ge "$MINFREE_GB" ] || die "the build disk has ${free} GB free, below $MINFREE_GB"
+. scripts/env.sh >/dev/null
+echo "### BUILD-0421 start $(ts) head $(git rev-parse --short HEAD) VERSION=$VERSION builder=$GATE_BUILDER free=${free}G"
+docker buildx build --builder "$GATE_BUILDER" --load --platform=linux/amd64 ${OLLAMA_COMMON_BUILD_ARGS} \
+  -f Dockerfile -t "$TAG" . || die "docker buildx build failed"
+stamp=$(docker run --rm --entrypoint /bin/ollama "$TAG" --version 2>&1 | tail -1 | sed 's/.* //')
+[ "$stamp" = "$VERSION" ] || die "$TAG stamps '$stamp', not $VERSION"
+llama=$(docker run --rm --entrypoint sh "$TAG" -c '/usr/lib/ollama/llama-server --version 2>&1' | grep -oE 'commit [0-9a-f]+' | head -1)
+[ "${llama#commit }" = "$WANT_LLAMA" ] || die "llama-server reports '$llama', not $WANT_LLAMA"
+mlx=$(docker run --rm --entrypoint sh "$TAG" -c 'strings $(find /usr/lib/ollama -name "libmlx.so*" | head -1) 2>/dev/null' \
+  | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g[0-9a-f]{7}' | sort -u | tr '\n' ' ')
+case "$mlx" in *"g$WANT_MLX"*) ;; *) echo "### WARNING: libmlx version strings '$mlx' do not name $WANT_MLX";; esac
+echo "### BUILD-0421 DONE $(ts): $TAG stamps $stamp, llama-server $llama, libmlx ${mlx:-unknown}, image $(docker image inspect "$TAG" --format '{{.Id}}' | cut -c8-19)"
