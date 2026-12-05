@@ -24,7 +24,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 |---|---|
 | 1, the merge | **done**: `163369cb0`. 10 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (81 packages ok). The MLX tests skip without libmlx; `mlxtest-0421.sh` runs them on the image's CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
-| 3, the patch series | **applies, no re-cut**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`. **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables, as at b12734 (`tasks/mmq-compile-0421.sh`). Every variant anchor of the guard-page gate holds on b12973; **the guard-page gate is running** (`tasks/mmq-0421-gate.sh`) |
+| 3, the patch series | **passes, no re-cut**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`. **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables, as at b12734 (`tasks/mmq-compile-0421.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0421-gate.sh`, 11:54-13:05): the branch passes every case in every mode (stock, exact-size memcheck, guard on src1, guard on ids_dst) with no illegal access, and each pass is backed by a faulting control, as below |
 | 4, image | **building** (`tasks/build-0421.sh`, from 2026-12-05 11:49 at `163369cb0`, stamp `0.40.19-dynres-5-g163369c`). The builder's cache evicted the 7.65 GB ROCm base layer again after the v0.40.19 swap, so the build starts with that download |
 | 5, preflight | armed: `tasks/canary-0421.sh` runs after the MLX tests, against a run-local `cuda-0-40-21` / `mlx-cuda-0-40-21` pair with its own `[poison.cuda-0-40-21]` (`tasks/exp-0421.py`) |
 | 6, campaigns | armed: `tasks/gate6-0421.sh` after the canary, fold against production (v0.40.19-dynres), think-off then the full think-on ladder |
@@ -102,6 +102,22 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 **Projector cases.** `tools/mtmd` b12734..b12973 changes no projector of a served model (gemma4v, qwen25vl,
 qwen3vl, the nemotron projectors): the four commits add the `hy_v4_flash` projector, pad audio rows for deepstack
 vision models, and rename the flash-attention sinks call in `build_attn` (`add_sinks` to `set_sinks`, aa631e031).
+
+## Gate 3: 903 at b12973
+
+The guard-page gate ran the six variants of the v0.40.19 fold on b12973 + 805 + 903 (every anchor of
+`mmq-variant-0421.py` holds there). Two findings:
+
+- **The gate's own pass rule broke at b12973.** It counted a case as passed only on `1/1 tests passed`. b12973's
+  09c141064 (a BF16 `src1` in `MUL_MAT_ID`) adds a second test to the fused `fu_id17b` case, which then printed
+  `2/2 tests passed` and scored 0 in every mode, on both GPUs, controls included. `mmq-rules-gpu-0421.sh` now
+  takes N/N for any N > 0. The run's rows were re-scored from their logs with that rule (19 rows on each GPU, all
+  `fu_id17b`; the old scoring is kept beside them), and the tables were regenerated with `mmq-rules-table.py`.
+- **With the rule fixed:** the branch (`pr462`) passes all 5 cases on sm_75 and all 10 on sm_120a in every mode,
+  with no illegal access and 0 memcheck errors. The src1 control faults on the dense and plain id cases, as before.
+  The ids_dst control faults on every id case on both GPUs, including all four fused NVFP4 cases on sm_120a. One of
+  them, `fu_nvfp4_w4a8_id150`, faulted in 2 of 3 runs (3 of 3 at b12734). The fused kernel is reached as at
+  b12734, `fu_id17b` now in both of its tests.
 
 ## Qwen4 on this fork
 
