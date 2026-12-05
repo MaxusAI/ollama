@@ -27,7 +27,12 @@ stamp=$(docker run --rm --entrypoint /bin/ollama "$TAG" --version 2>&1 | tail -1
 [ "$stamp" = "$VERSION" ] || die "$TAG stamps '$stamp', not $VERSION"
 llama=$(docker run --rm --entrypoint sh "$TAG" -c '/usr/lib/ollama/llama-server --version 2>&1' | grep -oE 'commit [0-9a-f]+' | head -1)
 [ "${llama#commit }" = "$WANT_LLAMA" ] || die "llama-server reports '$llama', not $WANT_LLAMA"
-mlx=$(docker run --rm --entrypoint sh "$TAG" -c 'strings $(find /usr/lib/ollama -name "libmlx.so*" | head -1) 2>/dev/null' \
-  | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g[0-9a-f]{7}' | sort -u | tr '\n' ' ')
-case "$mlx" in *"g$WANT_MLX"*) ;; *) echo "### WARNING: libmlx version strings '$mlx' do not name $WANT_MLX";; esac
-echo "### BUILD-0421 DONE $(ts): $TAG stamps $stamp, llama-server $llama, libmlx ${mlx:-unknown}, image $(docker image inspect "$TAG" --format '{{.Id}}' | cut -c8-19)"
+# One line per MLX library, "path=version strings". The runtime image has no `strings` (no binutils): the first
+# v0.40.21 build read nothing here and only warned. grep -a reads the binary in place, and an empty or wrong answer
+# stops the gate, as the llama-server check does.
+mlx=$(docker run --rm --entrypoint sh "$TAG" -c 'for l in $(find /usr/lib/ollama -name "libmlx.so*"); do
+  echo "$l=$(grep -aoE "[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g[0-9a-f]{7}" "$l" | sort -u | tr "\n" " ")"; done')
+[ -n "$mlx" ] || die "$TAG has no libmlx.so under /usr/lib/ollama"
+bad=$(printf '%s\n' "$mlx" | grep -v "g$WANT_MLX")
+[ -z "$bad" ] || die "libmlx does not name $WANT_MLX: $(echo $bad)"
+echo "### BUILD-0421 DONE $(ts): $TAG stamps $stamp, llama-server $llama, libmlx $(echo $mlx), image $(docker image inspect "$TAG" --format '{{.Id}}' | cut -c8-19)"
