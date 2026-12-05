@@ -22,12 +22,12 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 
 | gate | state |
 |---|---|
-| 1, the merge | **sized, not started**: a trial merge of v0.40.21 onto `4a2d166cc` conflicts in 10 files (below), then was aborted |
-| 2, docs and paths | not started |
-| 3, the patch series | **applies**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`, no re-cut. Not yet built; the compile, mutation and guard-page gates for 903 have not run |
-| 4, image | not started |
-| 5, preflight | not started; needs `cuda-0-40-21` / `mlx-cuda-0-40-21` profiles, each with its own `[poison.*]` entry |
-| 6, campaigns | not started |
+| 1, the merge | **done**: `163369cb0`. 10 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (81 packages ok). The MLX tests skip without libmlx; `mlxtest-0421.sh` runs them on the image's CUDA payload |
+| 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
+| 3, the patch series | **applies, no re-cut**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`. **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables, as at b12734 (`tasks/mmq-compile-0421.sh`). Every variant anchor of the guard-page gate holds on b12973; **the guard-page gate is running** (`tasks/mmq-0421-gate.sh`) |
+| 4, image | **building** (`tasks/build-0421.sh`, from 2026-12-05 11:49 at `163369cb0`, stamp `0.40.19-dynres-5-g163369c`). The builder's cache evicted the 7.65 GB ROCm base layer again after the v0.40.19 swap, so the build starts with that download |
+| 5, preflight | armed: `tasks/canary-0421.sh` runs after the MLX tests, against a run-local `cuda-0-40-21` / `mlx-cuda-0-40-21` pair with its own `[poison.cuda-0-40-21]` (`tasks/exp-0421.py`) |
+| 6, campaigns | armed: `tasks/gate6-0421.sh` after the canary, fold against production (v0.40.19-dynres), think-off then the full think-on ladder |
 | deploy | not started |
 
 ## Native inputs
@@ -53,9 +53,9 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
   hang with older drivers). Check each kernel fix against the served models' dimensions before attributing a moved
   cell to it.
 
-## The trial merge
+## The merge
 
-`git merge --no-commit v0.40.21` onto `4a2d166cc`: 9 content conflicts and 1 modify/delete, in two areas.
+`git merge v0.40.21` onto `4a2d166cc` (`163369cb0`): 9 content conflicts and 1 modify/delete, in two areas.
 
 | file | hunks | area |
 |---|---|---|
@@ -79,6 +79,29 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 - **The runner conflicts** come mostly from 641fe1b18 (Molmo 3 grounding, #20131), which touches all five files.
   b5f0eb268 (Molmo 3 on MLX) adds to `pipeline.go`, 07798c63e (a test fake) to `scheduler.go`, and `routes.go`
   also takes ce94980ea, 83931ae4e and 0af46ed42 (completion chunks after a parser error).
+
+**Resolutions:**
+- `mlxrunner/client.go`: the fork's `CompletionRequest` (draft limit, truncate and shift, intermediate metrics) with
+  upstream's `JSONDocument`, carried in `Completion`.
+- `mlxrunner/speculate.go`: `draftingEnabled` keeps the fork's reasons not to draft (logprobs, `draft_num_predict`
+  0, a grammar under `OLLAMA_MLX_DRAFT_UNDER_GRAMMAR=0`) and adds upstream's: a JSON document request.
+- `mlxrunner/pipeline.go`: `growOpeningChunk` (ADR 0014) before upstream's grounding capture; `generationOutput`
+  keeps the stopper and intermediate metrics and gains upstream's document flag, under which `consume` streams
+  nothing.
+- `mlxrunner/scheduler.go`: upstream's `memoryObserver` with the fork's idle `memory peak/held` log. The fork's held
+  stop prefix is flushed in upstream's non-grounding branch of `finish`, before the final response.
+- `server/routes.go`: the fork's two-pass loops, with upstream's guard against chunks that arrive after a parser
+  error (0af46ed42) in both handlers, and `JSONDocument` only on a constrained pass, so a deferred first pass
+  still streams its thinking.
+- `mlxrunner/model/gemma4` (`media.go`, `vision.go`, their tests, `process_image.go`): the fork's, and
+  `process_image.go` stays deleted. #20054's floor only matters below 1120 soft tokens, the fork's default (ADR
+  0008); in the fork it would override a request that asks for fewer.
+- `mlxrunner/client_grounding_test.go` (upstream's new test): its expected grammar carries the fork's whitespace
+  bound (`max_whitespace_cnt`, `maxWhitespaceRun`).
+
+**Projector cases.** `tools/mtmd` b12734..b12973 changes no projector of a served model (gemma4v, qwen25vl,
+qwen3vl, the nemotron projectors): the four commits add the `hy_v4_flash` projector, pad audio rows for deepstack
+vision models, and rename the flash-attention sinks call in `build_attn` (`add_sinks` to `set_sinks`, aa631e031).
 
 ## Qwen4 on this fork
 
