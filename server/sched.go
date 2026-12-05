@@ -1058,15 +1058,22 @@ func nextLowerAutoNumCtx(numCtx int) (int, bool) {
 // memory sat free (ADR 0036, docs/maxusai/ocrbench-gemma4-quant-ladder.md).
 //
 // A GPU whose total exceeds all system memory cannot have been carved out of
-// it, so that is the test. Either total being unreported (0) keeps the previous
-// behaviour, because an unknown pool relationship is not evidence of a
-// dedicated one.
+// it, so that is the test. "All system memory" is the host's physical total
+// (HostTotalMemory), not TotalMemory: inside a memory-limited container
+// TotalMemory is the cgroup limit, so a GTT-shared iGPU reporting 107 GiB
+// beside a 16 GiB `--memory` limit would compare as dedicated and lose the
+// clamp that protects it. The clamp itself still uses the cgroup-aware
+// FreeMemory; only the classification reads the host total.
+//
+// Either total being unreported (0) keeps the previous behaviour, because an
+// unknown pool relationship is not evidence of a dedicated one. There is no
+// fallback to TotalMemory, which may be the cgroup limit.
 func integratedPoolIsShared(systemInfo ml.SystemInfo, gpu ml.DeviceInfo) bool {
-	if systemInfo.TotalMemory == 0 || gpu.TotalMemory == 0 {
+	if systemInfo.HostTotalMemory == 0 || gpu.TotalMemory == 0 {
 		return true
 	}
 
-	return gpu.TotalMemory <= systemInfo.TotalMemory
+	return gpu.TotalMemory <= systemInfo.HostTotalMemory
 }
 
 func availableMemoryForLoad(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo) (available, gpuFree uint64, systemLimited bool) {

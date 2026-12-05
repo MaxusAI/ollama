@@ -30,7 +30,12 @@ func GetCPUMem() (memInfo, error) {
 	if r1 == 0 {
 		return memInfo{}, fmt.Errorf("GlobalMemoryStatusEx failed: %w", err)
 	}
-	return memInfo{TotalMemory: memStatus.TotalPhys, FreeMemory: memStatus.AvailPhys, FreeSwap: memStatus.AvailPageFile}, nil
+	return memInfo{
+		TotalMemory:     memStatus.TotalPhys,
+		HostTotalMemory: memStatus.TotalPhys,
+		FreeMemory:      memStatus.AvailPhys,
+		FreeSwap:        memStatus.AvailPageFile,
+	}, nil
 }
 
 func IsNUMA() bool {

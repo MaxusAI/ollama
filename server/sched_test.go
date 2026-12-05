@@ -1886,7 +1886,9 @@ func TestAvailableMemoryDedicatedIntegratedPool(t *testing.T) {
 		TotalMemory: gpuTotal,
 		FreeMemory:  gpuFree,
 	}}
-	sys := ml.SystemInfo{TotalMemory: systemTotal, FreeMemory: systemFree}
+	// No memory limit on the container: discover reports the host's MemTotal
+	// as both totals, as on the production gfx1151 host.
+	sys := ml.SystemInfo{TotalMemory: systemTotal, HostTotalMemory: systemTotal, FreeMemory: systemFree}
 
 	t.Run("a carve-out larger than system memory is not clamped", func(t *testing.T) {
 		available, free, limited := availableMemoryForLoad(sys, strixHalo)
@@ -1903,14 +1905,14 @@ func TestAvailableMemoryDedicatedIntegratedPool(t *testing.T) {
 			FreeMemory:  14 * format.GibiByte,
 		}}
 		available, _, limited := availableMemoryForLoad(
-			ml.SystemInfo{TotalMemory: systemTotal, FreeMemory: 8 * format.GibiByte}, shared)
+			ml.SystemInfo{TotalMemory: systemTotal, HostTotalMemory: systemTotal, FreeMemory: 8 * format.GibiByte}, shared)
 		require.Equal(t, uint64(8*format.GibiByte), available)
 		require.True(t, limited)
 	})
 
 	t.Run("an unreported total keeps the previous behaviour", func(t *testing.T) {
 		// An unknown pool relationship is not evidence of a dedicated one, and
-		// every pre-existing test constructs SystemInfo without TotalMemory.
+		// every pre-existing test constructs SystemInfo without HostTotalMemory.
 		noTotals := []ml.DeviceInfo{{
 			DeviceID:   ml.DeviceID{Library: "ROCm"},
 			Integrated: true,
@@ -1926,6 +1928,104 @@ func TestAvailableMemoryDedicatedIntegratedPool(t *testing.T) {
 		// misses the other leaves the same bug reachable by a different route.
 		require.Equal(t, uint64(gpuFree), availableMemoryForGPU(sys, strixHalo[0]))
 	})
+}
+
+// TestIntegratedPoolInsideMemoryLimitedContainer covers the carve-out rule in
+// a container started with a memory limit (docker run --memory 16g). discover
+// then reports the cgroup limit as SystemInfo.TotalMemory, while an iGPU that
+// shares host RAM through GTT still reports a pool sized from host RAM -- e.g.
+// ollama/ollama#17871, type=iGPU total="107.4 GiB". Comparing the GPU total
+// with the cgroup limit read that pool as a dedicated carve-out and removed
+// the clamp protecting it. The classification must use the host's physical
+// total; the clamp keeps using the cgroup-aware free figure.
+func TestIntegratedPoolInsideMemoryLimitedContainer(t *testing.T) {
+	const (
+		containerLimit = 16 * format.GibiByte
+		containerFree  = 14 * format.GibiByte
+	)
+	// A 128 GiB host with a small UMA carve-out, so nearly all RAM is visible
+	// to the OS and the iGPU borrows it through GTT.
+	gttShared := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{Library: "ROCm"},
+		Integrated:  true,
+		TotalMemory: 107 * format.GibiByte,
+		FreeMemory:  105 * format.GibiByte,
+	}
+	const gttHostTotal = 125 * format.GibiByte
+	// A 128 GiB host with a 96 GiB firmware carve-out: the OS sees 31 GiB.
+	carveOut := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{Library: "ROCm"},
+		Integrated:  true,
+		TotalMemory: 96 * format.GibiByte,
+		FreeMemory:  95 * format.GibiByte,
+	}
+	const carveOutHostTotal = 31 * format.GibiByte
+
+	// The premise: the cgroup limit sits below the GTT pool, so a rule that
+	// compares against TotalMemory takes the shared pool for a dedicated one.
+	require.Greater(t, gttShared.TotalMemory, uint64(containerLimit))
+
+	tests := []struct {
+		name        string
+		sys         ml.SystemInfo
+		gpu         ml.DeviceInfo
+		wantAvail   uint64
+		wantLimited bool
+	}{
+		{
+			name:        "GTT-shared iGPU in a memory-limited container stays clamped",
+			sys:         ml.SystemInfo{TotalMemory: containerLimit, HostTotalMemory: gttHostTotal, FreeMemory: containerFree},
+			gpu:         gttShared,
+			wantAvail:   containerFree,
+			wantLimited: true,
+		},
+		{
+			name:        "GTT-shared iGPU without a memory limit stays clamped",
+			sys:         ml.SystemInfo{TotalMemory: gttHostTotal, HostTotalMemory: gttHostTotal, FreeMemory: 100 * format.GibiByte},
+			gpu:         gttShared,
+			wantAvail:   100 * format.GibiByte,
+			wantLimited: true,
+		},
+		{
+			name:      "carve-out without a memory limit is not clamped",
+			sys:       ml.SystemInfo{TotalMemory: carveOutHostTotal, HostTotalMemory: carveOutHostTotal, FreeMemory: 30 * format.GibiByte},
+			gpu:       carveOut,
+			wantAvail: 95 * format.GibiByte,
+		},
+		{
+			name:      "carve-out in a memory-limited container is not clamped",
+			sys:       ml.SystemInfo{TotalMemory: containerLimit, HostTotalMemory: carveOutHostTotal, FreeMemory: 15 * format.GibiByte},
+			gpu:       carveOut,
+			wantAvail: 95 * format.GibiByte,
+		},
+		{
+			// No fallback to TotalMemory: it may be the cgroup limit, which
+			// is exactly the comparison that misread the GTT pool.
+			name:        "unknown host total stays clamped even below the GPU total",
+			sys:         ml.SystemInfo{TotalMemory: containerLimit, FreeMemory: containerFree},
+			gpu:         gttShared,
+			wantAvail:   containerFree,
+			wantLimited: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			available, gpuFree, limited := availableMemoryForLoad(tt.sys, []ml.DeviceInfo{tt.gpu})
+			require.Equal(t, tt.wantAvail, available)
+			require.Equal(t, tt.gpu.FreeMemory, gpuFree)
+			require.Equal(t, tt.wantLimited, limited)
+
+			// The MainGPU path carries its own copy of the clamp. For a single
+			// iGPU both routes must reach the same figure.
+			require.Equal(t, available, availableMemoryForGPU(tt.sys, tt.gpu),
+				"availableMemoryForGPU disagrees with availableMemoryForLoad")
+			viaMainGPU, _, limitedViaMainGPU := availableMemoryForPlacement(tt.sys, []ml.DeviceInfo{tt.gpu},
+				api.Options{Runner: api.Runner{MainGPU: testIntPtr(0)}})
+			require.Equal(t, available, viaMainGPU)
+			require.Equal(t, limited, limitedViaMainGPU)
+		})
+	}
 }
 
 func TestSelectLlamaServerPlacement(t *testing.T) {
