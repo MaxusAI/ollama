@@ -18,17 +18,18 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
     licenses, sm120 in the Windows-on-Arm CUDA preset;
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-05)
+## Status (2026-12-06)
 
 | gate | state |
 |---|---|
 | 1, the merge | **done**: `163369cb0`. 10 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (81 packages ok). The MLX tests skip without libmlx; `mlxtest-0421.sh` runs them on the image's CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
 | 3, the patch series | **passes, no re-cut**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`. **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables, as at b12734 (`tasks/mmq-compile-0421.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0421-gate.sh`, 11:54-13:05): the branch passes every case in every mode (stock, exact-size memcheck, guard on src1, guard on ids_dst) with no illegal access, and each pass is backed by a faulting control, as below |
-| 4, image | **building** (`tasks/build-0421.sh`, from 2026-12-05 11:49 at `163369cb0`, stamp `0.40.19-dynres-5-g163369c`). The builder's cache evicted the 7.65 GB ROCm base layer again after the v0.40.19 swap, so the build starts with that download |
-| 5, preflight | armed: `tasks/canary-0421.sh` runs after the MLX tests, against a run-local `cuda-0-40-21` / `mlx-cuda-0-40-21` pair with its own `[poison.cuda-0-40-21]` (`tasks/exp-0421.py`) |
-| 6, campaigns | armed: `tasks/gate6-0421.sh` after the canary, fold against production (v0.40.19-dynres), think-off then the full think-on ladder |
-| deploy | not started |
+| 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.21-fold` (`94421f7052b0`) at `8649b83ec`, stamp `0.40.19-dynres-8-g8649b83`, done 2026-12-06 01:04. `llama-server` reports `59b716523`; the image's libmlx carries `0.32.5-48-g6a4891e` (MLX `6a4891e5`). Four tries failed in `go mod download`, before anything compiled (2026-12-05 16:14 to 20:04): proxy.golang.org reset the stream while CUDA package downloads filled the link, and the stages warmed for the retries did not stay in the builder's cache. The fifth try built from those stages exported to a local cache, with both `go mod download` steps cached. The build script's libmlx check printed a vacuous warning, because the runtime image has no `strings`; `f58131e1e` reads the version with `grep -a` and stops on an empty or wrong one. The commits after `8649b83ec` change docs, that script and one test (`1b2504d8d`), so the image stands for the branch |
+| MLX tests | **7 top-level reds in 6 packages, none the fold's to keep** (`tasks/mlxtest-0421.sh`, 01:05-01:21). The fold's own red, `TestMolmoGroundedChunkedPrefill`, is fixed in `1b2504d8d`. The six shared with v0.40.19 fail the same way on stock v0.40.21 (below); two upstream PRs cover three of them |
+| 5, preflight | **CUDA: passes** (`tasks/canary-0421.sh`, 01:21-02:36, after the MLX tests, run-local profiles `cuda-0-40-21` / `mlx-cuda-0-40-21` from `tasks/exp-0421.py`). All six ladders, three on llama.cpp and three on MLX, rc=0. Preflight CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, both rc=0, as production's own post-deploy run of v0.40.19. The qwen2.5vl poison probe runs from the profile's own entry and passes. 0 `cudaMemcpy` errors, 0 OOMs |
+| 6, campaigns | **CUDA: done** (`tasks/gate6-0421.sh`, 02:36-06:31, rc=0): the fold answers byte for byte as production does in all 5 cells. `cmp_scored.py` 0 : 0 everywhere; the 26b-a4b loop gate passes, 2 against 2; 31b converged at 16384 in both arms (below) |
+| deploy | not started: merge, tag and deploy wait for the maintainer's word. Before a deploy, llama.cpp #33687 (fused MoE MMQ "invalid argument" with partial offload, reported on sm_86/89 under CUDA 13.1) wants a model-level MoE probe on GPU1 |
 
 ## Native inputs
 
@@ -187,14 +188,48 @@ the laya and lfm3audio lines and changes no other line.
   are bf16 (`draftTestValues` ends in `AsType(DTypeBFloat16)`), so it is the bf16 case, and the sm_75 pass fits that.
 
 None of the six blocks the fold: they fail the same way on stock upstream, and none is on a served path. Upstream
-could take three changes; none is filed, and posting needs the maintainer's word:
-- the two-line Mamba2 fix, with its own test as the regression test;
-- `TestMain` TF32 opt-outs in the laya and lfm3audio test packages;
-- for the contraction, either a CUDA tolerance of one bf16 ulp in the three tests, or `--fmad=false` in MLX's
-  NVRTC options. The second is an MLX change, and its speed cost needs measuring.
+could take three changes. Two are filed, on the maintainer's word (2026-12-06):
+- the two-line Mamba2 fix, with its own test as the regression test:
+  [ollama/ollama#20213](https://github.com/ollama/ollama/pull/20213);
+- `TestMain` TF32 opt-outs in the laya and lfm3audio test packages:
+  [ollama/ollama#20214](https://github.com/ollama/ollama/pull/20214), test files only.
+
+Each was re-run on upstream `main` (`5823000cf`) before it was filed, three times per arm on both GPUs. On sm_120,
+`main` failed the target tests in all 3 runs and the change passed in all 3. On sm_75, `main` failed the Mamba2 test and
+the change fixed it, as on sm_120; the laya and lfm3audio tests passed there with and without the change.
+
+The third is not filed: for the contraction, either a CUDA tolerance of one bf16 ulp in the three tests, or
+`--fmad=false` in MLX's NVRTC options. The second is an MLX change, and its speed cost needs measuring.
 
 Results, probe scripts, the fix's diff and the SASS: `preflight-runs/mlxreds-0421/` on the CUDA host's mirror (not in
-this repo).
+this repo). The two upstream PRs' runs: `preflight-runs/mamba2-softplus-pr-20213/` and
+`preflight-runs/mlx-tf32-testmain-pr/`.
+
+## Gate 6: gemma4, fold against production (CUDA, 2026-12-06)
+
+`tasks/gate6-0421.sh`, 02:36-06:31, GPU0, suite tree `f58131e1e`. Two arms, each a cold container per model with
+production's env, one greedy run per cell:
+- `t0421f_` / `l0421f_`: the fold, `0.40.19-dynres-8-g8649b83` (b12973);
+- `t0421p_` / `l0421p_`: production's image `v0.40.19-dynres`, `0.40.19-dynres-0-gc59b254` (b12734).
+
+Production is the previous fold, so this one control isolates b12734 → b12973 and the merge.
+- **Coverage:** think-off on gemma4 31b, 26b-a4b and e4b; think-on on 26b-a4b and 31b, on the full ladder 16384 → 131072.
+- **No cell errored.** Every rung launched llama-server at `-b 2048 -ub 2048`.
+
+- **The two builds answer identically.** The fold wrote 140 response files and 56 thinking files, and each is
+  byte-identical to production's twin. Their score files differ only in timings, `server_version` and `tag`.
+  `cmp_scored.py` prints 0 : 0 quality moves and 0 label changes in each of the 5 cells (27 tests each).
+- **Think-on, 26b-a4b: the loop gate passes, 2 against 2.** Both arms end 2 of 27 tests on `length` at 131072:
+  `multi_3img_anchored` and `bbox_contract_reasoning`.
+  - Their thinking traces (865,583 and 230,732 characters) are byte-identical to the v0.40.19 fold's (`l0419f_`, b12734).
+    That record's loop profile therefore applies unchanged: both are repetition loops.
+  - History: b11081 1 vs 6 on sm_120, b11669 1 vs 2, b11963 3 vs 3, b12177 2 vs 3, b12734 2 vs 3, b12973 2 vs 2.
+    Production is b12734 now, which loops in the same 2 tests it did as v0.40.19's fold.
+- **31b converged at 16384 in both arms.** All 27 tests ended on `stop`.
+- One greedy path per cell: the build's behaviour, not a rate.
+
+The script's "1 / 1" NOT CONVERGED line counts ladders, not tests. All 412 files of the run are in
+`preflight-runs/gate6-0421-files`.
 
 ## Qwen4 on this fork
 
