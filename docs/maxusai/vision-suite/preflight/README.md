@@ -369,6 +369,15 @@ profile's numbers across is the exact failure this file exists to prevent, and i
 why the ROCm gemma4 and both Apple Silicon rows are currently marked unmeasured
 rather than filled in from the CUDA profile.
 
+**5a. An MLX carry patch changes the payload, not `MLX_VERSION`.** A patch under
+`mlx/compat/mlx*/` stamps the MLX library `-carry.<id>` instead of `-dirty`
+([ADR 0051](../../adr/0051-a-carried-mlx-patch-is-scoped-and-stamped.md)), for
+example `0.32.5-48-g6a4891e-carry.da003eda`. A profile measured on that build
+records the id beside `mlx_build`, as `mlx_carry = "da003eda"`. `mlx_payload_pin`
+fails a payload whose set the profile does not name, and a profile whose set the
+payload does not carry. Take the id from the measured build's own engine-init
+line, and never copy it across from another profile.
+
 **6. Cross-reference the ADR or patch** in the block's comment, so the next
 reader can find out *why* the number moved.
 

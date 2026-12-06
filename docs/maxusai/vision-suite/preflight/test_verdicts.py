@@ -748,6 +748,10 @@ class TestExpectationsFile(unittest.TestCase):
             self.assertRegex(sha, r"^[0-9a-f]{40}$",
                              f"{pid}: mlx_build should be the full MLX_VERSION "
                              f"commit")
+            if "mlx_carry" in prof:
+                self.assertRegex(prof["mlx_carry"], r"^[0-9a-f]{8}$",
+                                 f"{pid}: mlx_carry is the 8-hex id from the "
+                                 f"MLX stamp's -carry.<id> (ADR 0051)")
 
     def test_pixel_budgets_equal_tokens_times_stride_squared(self):
         for pid, arches in self.exp["expect"].items():
@@ -1166,6 +1170,58 @@ class TestMlxPayloadPinWindow(unittest.TestCase):
                                              0, log_cmd="cat serve.log")
         self.assertEqual(r["status"], FAIL)
         self.assertIn("dirty", r["summary"] + str(r.get("diagnosis", "")))
+
+    # ---- carried MLX patches (ADR 0051): the stamp's -carry.<id> ----
+
+    CARRY = "da003eda"
+
+    def carry_pin(self, profile, version):
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()) + "+00:00"
+        with mock.patch.object(probes, "container_logs",
+                               return_value=self.line(now, version)):
+            return checks.check_mlx_payload_pin(profile, "native", 0,
+                                                log_cmd="cat serve.log")
+
+    def test_a_carried_patch_set_the_profile_pins_passes(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-carry." + self.CARRY)
+        self.assertEqual(r["status"], PASS, r["summary"])
+        self.assertIn(self.CARRY, r["summary"])
+
+    def test_a_carried_patch_set_the_profile_never_saw_fails(self):
+        """The case the stamp exists for: same MLX_VERSION, patched payload,
+        and a profile measured on the unpatched pin."""
+        r = self.carry_pin({"mlx_build": self.PIN},
+                           "0.32.1-3-g27fec90-carry." + self.CARRY)
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn(self.CARRY, r["summary"])
+        self.assertNotIn("dirty", r["summary"])
+
+    def test_a_profile_measured_with_patches_fails_an_unpatched_build(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn(self.CARRY, r["summary"])
+
+    def test_a_different_carried_patch_set_fails(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-carry.0badf00d")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("0badf00d", r["summary"])
+
+    def test_a_carry_on_the_wrong_commit_still_fails_on_the_commit(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-37-gc793734-carry." + self.CARRY)
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("not the one measured", r["summary"])
+
+    def test_dirty_still_fails_when_the_profile_pins_a_carry(self):
+        """-dirty means the tree is NOT the pin plus exactly the carried
+        patches; a carry pin must not soften that."""
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-dirty")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("dirty", r["summary"])
 
     def test_a_pin_too_short_to_identify_a_commit_never_passes(self):
         """`short.startswith(expected)` accepted a 3-char pin against a commit
@@ -3204,6 +3260,15 @@ class TestNativeLinuxRoutes(unittest.TestCase):
             self.fake_mlx_payload(d, "0.32.2-65-g59d600b")
             self.assertEqual(probes.mlx_version_in(os.path.join(d, "mlx_cuda_v13", "libmlx.so")),
                              "0.32.2-65-g59d600b")
+
+    def test_the_library_read_keeps_the_dirty_and_carry_suffixes(self):
+        """The fallback used to stop at the -g<sha>, so a -dirty library read
+        as the bare pin and passed. The suffix is part of the identity."""
+        for version in ("0.32.5-48-g6a4891e-dirty", "0.32.5-48-g6a4891e-carry.da003eda"):
+            with tempfile.TemporaryDirectory() as d:
+                self.fake_mlx_payload(d, version)
+                self.assertEqual(probes.mlx_version_in(
+                    os.path.join(d, "mlx_cuda_v13", "libmlx.so")), version)
 
     def test_a_library_without_a_version_is_none_not_a_guess(self):
         with tempfile.TemporaryDirectory() as d:

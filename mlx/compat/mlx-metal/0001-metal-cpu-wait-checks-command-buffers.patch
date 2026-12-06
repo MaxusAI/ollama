@@ -1,0 +1,332 @@
+MaxusAI carry (ADR 0051). Metal: a CPU wait on a GPU-signalled event raises a
+failed command buffer that the signalling buffer depends on.
+
+Since ml-explore/mlx#3523 a failed command buffer poisons only the events it
+signals itself, from its completion handler. A synchronous eval that crosses
+the per-buffer op limit on its last op (50 on M-series Max) puts every kernel
+in one buffer and its signal alone in the next, empty one. If the kernel buffer
+fails, the CPU wakes on the later signal, finds no error, and reads memory the
+GPU never wrote. This patch numbers each encoder's committed buffers, records
+the signalling buffer on the event, and has Event::wait, Event::is_signaled and
+synchronize() check every buffer up to it, raising a failure once through the
+encoder's error.
+
+Made against MLX 6a4891e5; applies to fc344c98 with line offsets only.
+Drop when upstream MLX raises the failure itself.
+
+diff --git a/mlx/backend/metal/device.cpp b/mlx/backend/metal/device.cpp
+index 100b74ae4..88e39ec14 100644
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -552,9 +552,21 @@ void CommandEncoder::end_encoding(bool wait_in_flight) {
+ #endif
+ }
+ 
++namespace {
++
++std::string command_buffer_error(MTL::CommandBuffer* cbuf) {
++  auto* error = cbuf->error();
++  return fmt::format(
++      "[METAL] Command buffer execution failed: {}.",
++      error ? error->localizedDescription()->utf8String() : "unknown error");
++}
++
++} // namespace
++
+ void CommandEncoder::signal_event(Event event, uint64_t value) {
+   end_encoding();
+   buffer_->encodeSignalEvent(event.cast<EventImpl>().mtl_event(), value);
++  event.cast<EventImpl>().set_gpu_signal(id_, next_seq());
+   signal_events_.push_back({std::move(event), value});
+ }
+ 
+@@ -575,11 +587,13 @@ void CommandEncoder::commit(std::function<void()> completion) {
+   // Metal locks a command buffer's residency at commit time, so attach any
+   // sets created since the last commit first.
+   residency_sets_.attach_new_sets(queue_.get(), sets_attached_);
++  auto handled = std::make_shared<std::atomic<bool>>(false);
+   buffer_->addCompletedHandler(
+       [&error_ = error_,
+        wait_events = std::move(wait_events_),
+        signal_events = std::move(signal_events_),
+-       completion = std::move(completion)](MTL::CommandBuffer* cbuf) mutable {
++       completion = std::move(completion),
++       handled](MTL::CommandBuffer* cbuf) mutable {
+         if (completion) {
+           completion();
+         }
+@@ -594,9 +608,7 @@ void CommandEncoder::commit(std::function<void()> completion) {
+         bool has_error = error_.valid();
+         if (!has_error && cbuf->status() == MTL::CommandBufferStatusError) {
+           error_.set_message(
+-              std::make_shared<std::string>(fmt::format(
+-                  "[METAL] Command buffer execution failed: {}.",
+-                  cbuf->error()->localizedDescription()->utf8String())));
++              std::make_shared<std::string>(command_buffer_error(cbuf)));
+           has_error = true;
+         }
+         // Poison all the signaled events when error happened.
+@@ -612,7 +624,17 @@ void CommandEncoder::commit(std::function<void()> completion) {
+             event.cast<EventImpl>().signal(value);
+           }
+         }
++        handled->store(true, std::memory_order_release);
++        handled->notify_all();
+       });
++  // Forget buffers that completed cleanly, and keep this one until a CPU wait
++  // has seen how it ended (see check_completed_through).
++  while (!in_flight_.empty() &&
++         in_flight_.front().cbuf->status() ==
++             MTL::CommandBufferStatusCompleted) {
++    in_flight_.pop_front();
++  }
++  in_flight_.push_back({++committed_, buffer_, std::move(handled)});
+   buffer_->commit();
+   buffer_ = NS::RetainPtr(queue_->commandBufferWithUnretainedReferences());
+   buffer_ops_ = 0;
+@@ -627,10 +649,50 @@ void CommandEncoder::synchronize() {
+   cbuf->waitUntilCompleted();
+ 
+   if (!exiting_) {
++    check_completed_through(committed_);
+     error_.check();
+   }
+ }
+ 
++uint64_t CommandEncoder::next_id() {
++  static std::atomic<uint64_t> last{0};
++  return ++last;
++}
++
++bool CommandEncoder::completed_through(uint64_t seq) const {
++  for (auto& entry : in_flight_) {
++    if (entry.seq > seq) {
++      break;
++    }
++    if (entry.cbuf->status() != MTL::CommandBufferStatusCompleted) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void CommandEncoder::check_completed_through(uint64_t seq) {
++  auto pool = new_scoped_memory_pool();
++  while (!in_flight_.empty() && in_flight_.front().seq <= seq) {
++    auto entry = std::move(in_flight_.front());
++    in_flight_.pop_front();
++    auto status = entry.cbuf->status();
++    if (status != MTL::CommandBufferStatusCompleted &&
++        status != MTL::CommandBufferStatusError) {
++      entry.cbuf->waitUntilCompleted();
++      status = entry.cbuf->status();
++    }
++    if (status == MTL::CommandBufferStatusError) {
++      // Let the buffer's completion handler record the failure in error_, then
++      // raise it. Raising clears it, so each failure is reported once, as when
++      // the encoder or a poisoned event raises it; if one of those already has,
++      // there is nothing left to raise.
++      entry.handled->wait(false, std::memory_order_acquire);
++      error_.check();
++    }
++  }
++}
++
+ #ifndef NDEBUG
+ void CommandEncoder::verify_graph(
+     const char* primitive_name,
+@@ -1030,6 +1092,18 @@ CommandEncoder& get_command_encoder(Stream s) {
+   return it->second;
+ }
+ 
++CommandEncoder* find_command_encoder(Stream s) {
++  auto& encoders = get_command_encoders();
++  if (auto it = encoders.find(s.index); it != encoders.end()) {
++    return &it->second;
++  }
++  auto& global_encoders = get_global_command_encoders();
++  if (auto it = global_encoders.find(s.index); it != global_encoders.end()) {
++    return &it->second;
++  }
++  return nullptr;
++}
++
+ std::unordered_map<int, CommandEncoder>& get_command_encoders() {
+   if (is_main_thread()) {
+     static auto* encoders = new std::unordered_map<int, CommandEncoder>();
+diff --git a/mlx/backend/metal/device.h b/mlx/backend/metal/device.h
+index c0ff6a3c5..9ff173d15 100644
+--- a/mlx/backend/metal/device.h
++++ b/mlx/backend/metal/device.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include <Metal/Metal.hpp>
++#include <deque>
+ #include <functional>
+ #include <mutex>
+ #include <shared_mutex>
+@@ -112,8 +113,35 @@ class MLX_API CommandEncoder {
+     return buffer_.get();
+   }
+ 
++  // A process-unique id, recorded by the events this encoder signals.
++  uint64_t id() const {
++    return id_;
++  }
++
++  // The sequence number the current command buffer gets when it is
++  // committed. Committed buffers are numbered from 1 in commit order.
++  uint64_t next_seq() const {
++    return committed_ + 1;
++  }
++
++  // Whether every command buffer committed with a sequence number up to and
++  // including |seq| has completed without error. Never blocks.
++  bool completed_through(uint64_t seq) const;
++
++  // Waits for every command buffer committed with a sequence number up to and
++  // including |seq| and throws if one of them failed, unless that failure was
++  // already raised (by the encoder or a poisoned event).
++  //
++  // A GPU-encoded event signal wakes a CPU waiter as soon as the GPU executes
++  // it, before Metal has run the completion handlers that record failures. A
++  // failed earlier command buffer does not stop a later one from signalling,
++  // so the waiter must look at the buffers themselves, or it reads outputs
++  // the failed buffer never wrote.
++  void check_completed_through(uint64_t seq);
++
+  private:
+   MTL::ComputeCommandEncoder* get_command_encoder();
++  static uint64_t next_id();
+ 
+   Device& device_;
+   bool exiting_{false};
+@@ -135,6 +163,18 @@ class MLX_API CommandEncoder {
+   // Error from previous commited command buffer.
+   Error error_;
+ 
++  const uint64_t id_{next_id()};
++  uint64_t committed_{0};
++  // Committed command buffers not yet known to have completed without error,
++  // oldest first. |handled| turns true once the buffer's completion handler
++  // has recorded how it ended.
++  struct InFlight {
++    uint64_t seq;
++    NS::SharedPtr<MTL::CommandBuffer> cbuf;
++    std::shared_ptr<std::atomic<bool>> handled;
++  };
++  std::deque<InFlight> in_flight_;
++
+   // Encoder for issuing GPU commands.
+   // The members are used within a single ComputeCommandEncoder and will be
+   // reset after calling end_encoding().
+@@ -266,6 +306,9 @@ class MLX_API Device {
+ MLX_API Device& device(mlx::core::Device);
+ MLX_API CommandEncoder& get_command_encoder(Stream s);
+ 
++// The encoder this thread uses for |s|, or nullptr when it has none.
++CommandEncoder* find_command_encoder(Stream s);
++
+ std::unordered_map<int, CommandEncoder>& get_command_encoders();
+ std::unordered_map<int, CommandEncoder>& get_global_command_encoders();
+ NS::SharedPtr<NS::AutoreleasePool> new_scoped_memory_pool();
+diff --git a/mlx/backend/metal/event.cpp b/mlx/backend/metal/event.cpp
+index 38a387c9c..45667827f 100644
+--- a/mlx/backend/metal/event.cpp
++++ b/mlx/backend/metal/event.cpp
+@@ -39,13 +39,40 @@ void EventImpl::signal(uint64_t value) {
+ // Event implementations
+ ///////////////////////////////////////////////////////////////////////////////
+ 
++namespace {
++
++// The encoder that encoded |impl|'s GPU signal and the sequence number of the
++// command buffer carrying it, when this thread can reach that encoder.
++std::pair<metal::CommandEncoder*, uint64_t> gpu_signal_source(
++    const metal::EventImpl& impl,
++    const Stream& stream) {
++  auto [encoder_id, seq] = impl.gpu_signal();
++  if (encoder_id == 0 || stream.device != Device::gpu) {
++    return {nullptr, 0};
++  }
++  auto* encoder = metal::find_command_encoder(stream);
++  if (!encoder || encoder->id() != encoder_id) {
++    return {nullptr, 0};
++  }
++  return {encoder, seq};
++}
++
++} // namespace
++
+ Event::Event(Stream stream) : stream_(stream) {
+   event_ = std::make_shared<metal::EventImpl>(metal::device(stream.device));
+ }
+ 
+ void Event::wait() {
+   check_error();
+-  cast<metal::EventImpl>().wait(value());
++  auto& impl = cast<metal::EventImpl>();
++  impl.wait(value());
++  // The GPU signal arrives before Metal reports how the buffers ahead of it
++  // ended. Look at them before trusting it, so a failure surfaces here
++  // instead of as output that was never written.
++  if (auto [encoder, seq] = gpu_signal_source(impl, stream()); encoder) {
++    encoder->check_completed_through(seq);
++  }
+   check_error();
+ }
+ 
+@@ -72,8 +99,15 @@ void Event::signal(Stream stream) {
+ }
+ 
+ bool Event::is_signaled() const {
+-  auto* mtl_event = cast<metal::EventImpl>().mtl_event();
+-  return mtl_event->signaledValue() >= value();
++  auto& impl = cast<metal::EventImpl>();
++  if (impl.mtl_event()->signaledValue() < value()) {
++    return false;
++  }
++  // Signalled is not done until the buffers through the signalling one have
++  // completed without error. Otherwise callers take the event as finished
++  // without waiting, and the failure is never checked.
++  auto [encoder, seq] = gpu_signal_source(impl, stream());
++  return !encoder || encoder->completed_through(seq);
+ }
+ 
+ std::atomic<Error*>& Event::error() {
+diff --git a/mlx/backend/metal/event.h b/mlx/backend/metal/event.h
+index d1e43fa02..366dc07d2 100644
+--- a/mlx/backend/metal/event.h
++++ b/mlx/backend/metal/event.h
+@@ -21,7 +21,30 @@ class EventImpl {
+     return mtl_event_.get();
+   }
+ 
++  // Records the command buffer that carries this event's latest GPU signal:
++  // the id of the encoder that encoded it and the buffer's sequence number in
++  // that encoder. A CPU wait checks that buffer and every earlier one before
++  // it trusts the signal (see CommandEncoder::check_completed_through).
++  void set_gpu_signal(uint64_t encoder_id, uint64_t buffer_seq) {
++    gpu_signal_.store(
++        (encoder_id << kSeqBits) | (buffer_seq & kSeqMask),
++        std::memory_order_release);
++  }
++
++  // The (encoder id, buffer sequence) recorded by set_gpu_signal, or (0, 0)
++  // when the event was never signalled from a GPU command buffer.
++  std::pair<uint64_t, uint64_t> gpu_signal() const {
++    auto packed = gpu_signal_.load(std::memory_order_acquire);
++    return {packed >> kSeqBits, packed & kSeqMask};
++  }
++
+  private:
++  // 40 bits of buffer sequence (10^12 command buffers) and 24 bits of
++  // encoder id share one atomic word.
++  static constexpr int kSeqBits = 40;
++  static constexpr uint64_t kSeqMask = (uint64_t{1} << kSeqBits) - 1;
++  std::atomic<uint64_t> gpu_signal_{0};
++
+   // All streams outlive events so pointers would be always valid.
+   std::atomic<Error*> error_;
+ 
