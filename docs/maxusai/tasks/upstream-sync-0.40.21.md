@@ -30,7 +30,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | 5, preflight | **CUDA: passes** (`tasks/canary-0421.sh`, 01:21-02:36, after the MLX tests, run-local profiles `cuda-0-40-21` / `mlx-cuda-0-40-21` from `tasks/exp-0421.py`). All six ladders, three on llama.cpp and three on MLX, rc=0. Preflight CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, both rc=0, as production's own post-deploy run of v0.40.19. The qwen2.5vl poison probe runs from the profile's own entry and passes. 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed** (2026-12-08): `cuda-0-40-21` / `mlx-cuda-0-40-21` and `[poison.cuda-0-40-21]`, the 0-40-19 rows carried after all six ladders measured equal to them (models, prefixes and, on llama.cpp, pixel budgets too); the 0-40-19 pair stays for the rollback target and keeps the interim stamps. The canary's runs are in `preflight/runs/`, and `test_verdicts.py` passes 291 tests |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0421.sh`, 02:36-06:31, rc=0): the fold answers byte for byte as production does in all 5 cells. `cmp_scored.py` 0 : 0 everywhere; the 26b-a4b loop gate passes, 2 against 2; 31b converged at 16384 in both arms (below) |
 | gfx1151 (`amd-server`) | gates 3-6 and think-on pass on `163369cb0`; `rocm7-0-40-21` in #528 (merged 2026-12-08), below |
-| deploy | not started: merge, tag and deploy wait for the maintainer's word. Before a deploy, llama.cpp #33687 (fused MoE MMQ "invalid argument" with partial offload, reported on sm_86/89 under CUDA 13.1) wants a model-level MoE probe on GPU1 |
+| deploy | not started: merge, tag and deploy wait for the maintainer's word. llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
 
 ## Native inputs
 
@@ -231,6 +231,35 @@ Production is the previous fold, so this one control isolates b12734 → b12973 
 
 The script's "1 / 1" NOT CONVERGED line counts ladders, not tests. All 412 files of the run are in
 `preflight-runs/gate6-0421-files`.
+
+## llama.cpp #33687 on the 2080 Ti (CUDA, 2026-12-08)
+
+llama.cpp #33687 reports fused MoE MMQ aborting with "invalid argument" (`mmq.cu:344`) on the first request.
+- **Where it was seen:** on sm_86 and sm_89 with CUDA 13.1. A confirmation saw it on an RTX 2080 Ti (sm_75) with
+  CUDA 13.0, which is this host's GPU1 and the image's toolkit.
+- **Why it applies to the fold:** two of the suspected commits are in b12973 and not in b12734: #32610 (few-row NVFP4
+  MMQ) and #33600 (internal ops). The failing b12974 differs from b12973 only outside `ggml-cuda`.
+- **Why it matters here:** production sees both GPUs, so a model that spills onto GPU1 takes this path.
+
+A host-only probe ran `qwen3.6:35b-a3b-q4_K_M` (22.8 GB, the issue's model family) on GPU1 alone. It compared the fold
+image with production's, 3 requests per arm:
+
+| arm | fold (b12973) | production (b12734) |
+|---|---|---|
+| llama-server with the issue's flags (`-ngl 99 -fa on -c 4096 -np 1 -ncmoe 30`), 47-token prompt | 3 of 3 healthy | 3 of 3 healthy |
+| through ollama, with its own MoE offload (27 layers' experts on the CPU, 13 on the GPU) | 3 of 3 healthy | 3 of 3 healthy |
+
+- **The kernels ran on the GPU.** In the direct arms all 42 layers were on the GPU, with 6,231 MiB of model buffers.
+  The ollama arms held 7,514 MiB. So the expert matmuls of the layers whose experts stayed on the GPU ran there.
+  - The first direct run logged too little to show where the layers went, and was re-run verbose. A bare
+    `llama-server` in the image finds no device until `GGML_BACKEND_PATH` names `libggml-cuda.so`, as ollama sets
+    it.
+- **The abort does not reproduce here.** No build here aborts, so there is no positive control. This says the fold
+  is healthy on this host, not that the bug is absent. The most visible difference from both reports is the driver:
+  580.126.18 here, 595.99.02 in both.
+- **GPU0 (sm_120) is the case the issue reports as working.**
+
+Logs and the probe script: `preflight-runs/moe-33687-0421/` on the CUDA host's mirror (not in this repo).
 
 ## Qwen4 on this fork
 
