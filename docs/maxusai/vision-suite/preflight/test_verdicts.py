@@ -1924,6 +1924,75 @@ class TestCudaProfilesForTheV0413Fold(unittest.TestCase):
                 self.assertEqual(new[arch]["measured_on"], "2026-11-03", f"{pid} {arch}")
 
 
+class TestCudaProfilesForTheV0421Fold(unittest.TestCase):
+    """ADR 0011 and ADR 0032 on the CUDA host. The v0.40.21 fold (#523) moves llama.cpp b12734 -> b12973 and MLX
+    fc344c98 -> 6a4891e5, so CUDA builds of the v0.40.21-dynres lineage get cuda-0-40-21 and mlx-cuda-0-40-21,
+    measured on the fold image 0.40.19-dynres-8-g8649b83 (sm_120a) through a run-local expectations copy.
+
+    The interim stamps (0.40.19-dynres-N) stay on the 0-40-19 pair, the rollback target's, and payload_pin is what
+    stops a b12973 build from passing there.
+    """
+
+    PROFILES = ("cuda-0-40-21", "mlx-cuda-0-40-21")
+    PREDECESSOR = {"cuda-0-40-21": "cuda-0-40-19", "mlx-cuda-0-40-21": "mlx-cuda-0-40-19"}
+    ADMIT = (
+        "0.40.21-dynres-0-gabcdef0",    # a v0.40.21-dynres tag
+        "0.40.21-dynres-3-g1234567",    # main past it
+        "0.40.21-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.19-dynres-8-g8649b83",        # the fold's interim build: cuda-0-40-19 claims it
+        "0.40.19-dynres-0-gc59b254",        # production's v0.40.19-dynres
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.21 with the 1 cut off
+        "0.40.21-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.20-dynres-0-gabcdef0",        # an upstream release no fold of ours took: measure first
+        "0.40.22-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PROFILES:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_pair_shares_one_pattern(self):
+        pats = {pid: self.exp["profiles"][pid]["version_pattern"] for pid in self.PROFILES}
+        self.assertEqual(len(set(pats.values())), 1, f"the 0.40.21 CUDA pair drifted: {pats}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for platform, p21, p19 in (("cuda", "cuda-0-40-21", "cuda-0-40-19"),
+                                   ("mlx-cuda", "mlx-cuda-0-40-21", "mlx-cuda-0-40-19")):
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-0-gabcdef0")[0], p21)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.19-dynres-0-gc59b254")[0], p19)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.19-dynres-8-g8649b83")[0], p19)
+
+    def test_the_payload_pins(self):
+        self.assertEqual(self.exp["profiles"]["cuda-0-40-21"]["llama_cpp_build"], "59b716523")
+        for pid in self.PROFILES:
+            self.assertEqual(self.exp["profiles"][pid]["mlx_build"], "6a4891e5bc7e26dbe992a552eeffc9f0e397e5e3")
+
+    def test_the_poison_probe_has_its_own_entry(self):
+        """A CUDA profile without one skips the qwen2.5vl probe: every CUDA canary from v0.40.2 to v0.40.19 did."""
+        self.assertIn("cuda-0-40-21", self.exp["poison"])
+
+    def test_ladders_equal_the_previous_payloads(self):
+        """Measured, and byte-identical to the predecessors': a split is a finding, not a typo to align."""
+        for pid in self.PROFILES:
+            new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
+            self.assertEqual(sorted(new), sorted(old), pid)
+            for arch in new:
+                self.assertEqual(new[arch]["ladder"], old[arch]["ladder"], f"{pid} {arch}")
+                self.assertEqual(new[arch]["measured_on"], "2026-12-06", f"{pid} {arch}")
+
+
 class TestMetalProfilesForTheV0416Fold(unittest.TestCase):
     """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.16 fold (#508): MLX 065ec468 -> 54a70511 and llama.cpp
     b11963 -> b12177, so the v0.40.16-dynres lineage gets mlx-metal-0-40-16 and metal-0-40-16, measured on the fold

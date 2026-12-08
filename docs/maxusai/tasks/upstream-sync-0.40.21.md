@@ -18,7 +18,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
     licenses, sm120 in the Windows-on-Arm CUDA preset;
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-06)
+## Status (2026-12-08)
 
 | gate | state |
 |---|---|
@@ -27,8 +27,9 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | 3, the patch series | **passes, no re-cut**: all eight patches (001, 002, 004, 005, 801, 802, 805, 903) apply in order to a fresh b12973 (`59b716523`) with plain `git apply`. **903 compile gate passes** on sm_75 and sm_120a, its mutation firing in all 10 config tables, as at b12734 (`tasks/mmq-compile-0421.sh`). **903's guard-page gate passes on sm_75 and sm_120a** (`tasks/mmq-0421-gate.sh`, 11:54-13:05): the branch passes every case in every mode (stock, exact-size memcheck, guard on src1, guard on ids_dst) with no illegal access, and each pass is backed by a faulting control, as below |
 | 4, image | **CUDA: built**: `maxusai/ollama:sync-0.40.21-fold` (`94421f7052b0`) at `8649b83ec`, stamp `0.40.19-dynres-8-g8649b83`, done 2026-12-06 01:04. `llama-server` reports `59b716523`; the image's libmlx carries `0.32.5-48-g6a4891e` (MLX `6a4891e5`). Four tries failed in `go mod download`, before anything compiled (2026-12-05 16:14 to 20:04): proxy.golang.org reset the stream while CUDA package downloads filled the link, and the stages warmed for the retries did not stay in the builder's cache. The fifth try built from those stages exported to a local cache, with both `go mod download` steps cached. The build script's libmlx check printed a vacuous warning, because the runtime image has no `strings`; `f58131e1e` reads the version with `grep -a` and stops on an empty or wrong one. The commits after `8649b83ec` change docs, that script and one test (`1b2504d8d`), so the image stands for the branch |
 | MLX tests | **7 top-level reds in 6 packages, none the fold's to keep** (`tasks/mlxtest-0421.sh`, 01:05-01:21). The fold's own red, `TestMolmoGroundedChunkedPrefill`, is fixed in `1b2504d8d`. The six shared with v0.40.19 fail the same way on stock v0.40.21 (below); two upstream PRs cover three of them |
-| 5, preflight | **CUDA: passes** (`tasks/canary-0421.sh`, 01:21-02:36, after the MLX tests, run-local profiles `cuda-0-40-21` / `mlx-cuda-0-40-21` from `tasks/exp-0421.py`). All six ladders, three on llama.cpp and three on MLX, rc=0. Preflight CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, both rc=0, as production's own post-deploy run of v0.40.19. The qwen2.5vl poison probe runs from the profile's own entry and passes. 0 `cudaMemcpy` errors, 0 OOMs |
+| 5, preflight | **CUDA: passes** (`tasks/canary-0421.sh`, 01:21-02:36, after the MLX tests, run-local profiles `cuda-0-40-21` / `mlx-cuda-0-40-21` from `tasks/exp-0421.py`). All six ladders, three on llama.cpp and three on MLX, rc=0. Preflight CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, both rc=0, as production's own post-deploy run of v0.40.19. The qwen2.5vl poison probe runs from the profile's own entry and passes. 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed** (2026-12-08): `cuda-0-40-21` / `mlx-cuda-0-40-21` and `[poison.cuda-0-40-21]`, the 0-40-19 rows carried after all six ladders measured equal to them (models, prefixes and, on llama.cpp, pixel budgets too); the 0-40-19 pair stays for the rollback target and keeps the interim stamps. The canary's runs are in `preflight/runs/`, and `test_verdicts.py` passes 291 tests |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0421.sh`, 02:36-06:31, rc=0): the fold answers byte for byte as production does in all 5 cells. `cmp_scored.py` 0 : 0 everywhere; the 26b-a4b loop gate passes, 2 against 2; 31b converged at 16384 in both arms (below) |
+| gfx1151 (`amd-server`) | gates 3-6 and think-on pass on `163369cb0`; `rocm7-0-40-21` in #528 (merged 2026-12-08), below |
 | deploy | not started: merge, tag and deploy wait for the maintainer's word. Before a deploy, llama.cpp #33687 (fused MoE MMQ "invalid argument" with partial offload, reported on sm_86/89 under CUDA 13.1) wants a model-level MoE probe on GPU1 |
 
 ## Native inputs
@@ -392,5 +393,5 @@ The script's "1 / 1" NOT CONVERGED line counts ladders, not tests. All 412 files
 
 ## Open
 
-- gfx1151 and Metal legs run on their own hosts once the CUDA image exists.
+- The Metal leg runs on its own host. gfx1151's is done (#528).
 - Whether Qwen4 joins the served set, and its preflight rows, is the maintainer's call after the fold.
