@@ -18,7 +18,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
     licenses, sm120 in the Windows-on-Arm CUDA preset;
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-08)
+## Status (2026-12-09)
 
 | gate | state |
 |---|---|
@@ -255,8 +255,16 @@ image with production's, 3 requests per arm:
     `llama-server` in the image finds no device until `GGML_BACKEND_PATH` names `libggml-cuda.so`, as ollama sets
     it.
 - **The abort does not reproduce here.** No build here aborts, so there is no positive control. This says the fold
-  is healthy on this host, not that the bug is absent. The most visible difference from both reports is the driver:
-  580.126.18 here, 595.99.02 in both.
+  is healthy on this host, not that the bug is absent.
+- **Why, most likely: the image cannot mix CUDA runtimes.**
+  - On 2026-12-08 two later commenters traced the same error to a mixed install. `libggml-cuda` was built with CUDA 13
+    but loaded the system's `libcudart.so.12` / `libcublas.so.12`, and reinstalling CUDA 13 fixed it. The original
+    reporter has not confirmed that this was their cause.
+  - In both images (fold and production), `cuda_v13/libggml-cuda.so` resolves `libcudart.so.13` and
+    `libcublas.so.13` from its own directory, by `ldd` in the image, with or without `LD_LIBRARY_PATH`.
+  - The image's `cuda_v12` variant carries its own 12.8 runtime, and ollama loads the `cuda_v13` one on this host.
+  - The driver (580.126.18 here, 595.99.02 in both reports) was this record's first guess. The runtime mismatch
+    explains the error better.
 - **GPU0 (sm_120) is the case the issue reports as working.**
 
 Logs and the probe script: `preflight-runs/moe-33687-0421/` on the CUDA host's mirror (not in this repo).
