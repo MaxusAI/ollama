@@ -175,7 +175,8 @@ for c in $CASES; do for v in $VARIANTS; do for mode in $MODES; do
                 $([ "${M_BIN[$mode]}" = debug ] && echo MMQ_DEBUG_PRINT=1) timeout 900 \
                 "$bin" test -o "${OP[$c]:-MUL_MAT_ID}" -b CUDA0 -p "${P[$c]}" > "$log" 2>&1
         fi
-        pass=$(grep -qE '^ *1/1 tests passed' "$log" && echo 1 || echo 0)
+        # N/N, not 1/1: b12973's 09c141064 runs a second (bf16 src1) test in the fused id cases
+        pass=$(awk '/^ *[0-9]+\/[0-9]+ tests passed/ { split($1, n, "/"); if (n[1] == n[2] && n[1] > 0) ok = 1 } END { print ok ? 1 : 0 }' "$log")
         ill=$(grep -c 'illegal memory access' "$log")
         errs=$(grep -oE 'ERROR SUMMARY: [0-9]+ errors?' "$log" | grep -oE '[0-9]+' | tail -1)
         printf 'RESULT\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$c" "$v" "$mode" "$r" "$pass" "$ill" "${errs:-}" >> "$log"

@@ -394,7 +394,11 @@ func TestMolmoGroundedChunkedPrefill(t *testing.T) {
 		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 			t.Fatal(err)
 		}
-		segments := []model.Segment{{Tokens: []int32{0}}, {Kind: "image", Data: data.Bytes()}, {Tokens: make([]int32, prefillChunkSize()+1)}, {Kind: "image", Data: data.Bytes()}, {Tokens: []int32{1}}}
+		// Fork: growOpeningChunk (ADR 0014) pulls every non-causal image into
+		// chunk zero, so upstream's layout, with the long run between the two
+		// images, prefills in one chunk here. The run follows the last image
+		// instead, which still splits the prefill.
+		segments := []model.Segment{{Tokens: []int32{0}}, {Kind: "image", Data: data.Bytes()}, {Tokens: []int32{1}}, {Kind: "image", Data: data.Bytes()}, {Tokens: make([]int32, prefillChunkSize()+1)}, {Tokens: []int32{1}}}
 		prepared, err := m.PrepareMedia(segments)
 		if err != nil {
 			t.Fatal(err)
