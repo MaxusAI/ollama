@@ -1993,6 +1993,77 @@ class TestCudaProfilesForTheV0421Fold(unittest.TestCase):
                 self.assertEqual(new[arch]["measured_on"], "2026-12-06", f"{pid} {arch}")
 
 
+class TestMetalProfilesForTheV0421Fold(unittest.TestCase):
+    """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.21 fold (#523, the Metal leg #525): MLX 54a70511 ->
+    6a4891e5 and llama.cpp b12177 -> b12973, so the v0.40.21-dynres lineage gets mlx-metal-0-40-21 and metal-0-40-21,
+    measured on the fold's native build 0.40.19-dynres-7-g26a3229 through a run-local expectations copy.
+
+    Apple Silicon skipped v0.40.19 and has no 0-40-19 profiles, so the interim stamps 0.40.19-dynres-N resolve to no
+    Metal profile at all; production's 0.40.16-dynres build stays on the 0-40-16 pair, the rollback target's.
+    """
+
+    PROFILES = ("mlx-metal-0-40-21", "metal-0-40-21")
+    PREDECESSOR = {"mlx-metal-0-40-21": "mlx-metal-0-40-16", "metal-0-40-21": "metal-0-40-16"}
+    ADMIT = (
+        "0.40.21-dynres-0-gabcdef0",    # a v0.40.21-dynres tag
+        "0.40.21-dynres-3-g1234567",    # main past it
+        "0.40.21-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.19-dynres-7-g26a3229",        # the fold's interim build, measured through a run-local copy
+        "0.40.16-dynres-0-gd50a283",        # production's build: the 0-40-16 pair claims it
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.21 with the 1 cut off
+        "0.40.21-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.22-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PROFILES:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_pair_shares_one_pattern(self):
+        pats = {pid: self.exp["profiles"][pid]["version_pattern"] for pid in self.PROFILES}
+        self.assertEqual(len(set(pats.values())), 1, f"the 0.40.21 Metal pair drifted: {pats}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for platform, p21, p16 in (("mlx-metal", "mlx-metal-0-40-21", "mlx-metal-0-40-16"),
+                                   ("metal", "metal-0-40-21", "metal-0-40-16")):
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-0-gabcdef0")[0], p21)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.16-dynres-0-gd50a283")[0], p16)
+
+    def test_no_metal_profile_claims_the_interim_stamp(self):
+        """The interim build has no Metal profile, so preflight on it needs a run-local copy, never a silent pass."""
+        for pid, prof in self.exp["profiles"].items():
+            if prof.get("platform") in ("mlx-metal", "metal"):
+                self.assertNotRegex("0.40.19-dynres-7-g26a3229", re.compile(prof["version_pattern"]), pid)
+
+    def test_the_payload_pins(self):
+        for pid in self.PROFILES:
+            self.assertEqual(self.exp["profiles"][pid]["llama_cpp_build"], "59b716523")
+        self.assertEqual(self.exp["profiles"]["mlx-metal-0-40-21"]["mlx_build"],
+                         "6a4891e5bc7e26dbe992a552eeffc9f0e397e5e3")
+
+    def test_ladders_equal_the_previous_payloads(self):
+        """Re-measured on the fold's build, and byte-identical to 0-40-16's: a split is a finding, not a typo."""
+        for pid in self.PROFILES:
+            new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
+            self.assertEqual(sorted(new), sorted(old), pid)
+            self.assertEqual(self.exp["profiles"][pid]["arches"], self.exp["profiles"][self.PREDECESSOR[pid]]["arches"])
+            for arch in new:
+                self.assertEqual(new[arch]["ladder"], old[arch]["ladder"], f"{pid} {arch}")
+                self.assertEqual(new[arch]["measured_on"], "2026-12-05", f"{pid} {arch}")
+
+
 class TestMetalProfilesForTheV0416Fold(unittest.TestCase):
     """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.16 fold (#508): MLX 065ec468 -> 54a70511 and llama.cpp
     b11963 -> b12177, so the v0.40.16-dynres lineage gets mlx-metal-0-40-16 and metal-0-40-16, measured on the fold
