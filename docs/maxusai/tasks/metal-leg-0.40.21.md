@@ -1,7 +1,7 @@
 # TASK: the Metal leg of v0.40.21 (Apple Silicon, mlx-metal and metal)
 
 Claimed by the Metal host (`macbook-pro-m5-max-128GB/mlx-metal`) on 2026-12-05, at the maintainer's word. Status:
-**gates 1–9 and 11 done; gate 10 waits for the maintainer's OK to pull `molmo3:8b`; gate 12 is the maintainer's call.**
+**gates 1–11 done; gate 12, the deploy, is the maintainer's call after the tag.**
 The profiles `mlx-metal-0-40-21` and `metal-0-40-21` are in `preflight/expectations.toml`.
 
 The fold (#523, branch `task/upstream-sync-0.40.21`) merged upstream v0.40.21 at `163369cb0`. Its pins are llama.cpp
@@ -152,11 +152,30 @@ gemma4:31b-nvfp4         nasa_640x480.png     B=[1086, 1086, 562, 288, 152, 85] 
 gate 8 budget sweep: PASS (16 sweeps, 0 problems)
 ```
 
-### Gate 10: Molmo 3 (waiting)
+### Gate 10: Molmo 3 (2026-12-09)
 
-No Molmo 3 model is in either store. `step-g10-molmo.sh` is ready: a plain description of `visimgs/scene_hd.png`,
-then one "Point to …" grounding request (`format: "json"`, upstream's grounding document) for each of its six shapes,
-scored as a point inside that shape's ground-truth box. It needs `molmo3:8b` (= `molmo3:8b-nvfp4`, 6.91 GiB), pulled
-into the clone only with the maintainer's OK.
+`molmo3:8b` (the same manifest as `molmo3:8b-nvfp4`, `9c37a5734599`) was pulled into the clone with the maintainer's
+OK. Every registry layer is on disk. `step-g10-molmo.sh` on the fold build: a plain description of
+`visimgs/scene_hd.png`, then one "Point to …" request with `format: "json"` (upstream's grounding document) per shape,
+scored as a point inside that shape's ground-truth box. Its output, verbatim:
+
+```
+describe: wall=8.7s prompt_eval_count=1204 eval_count=76 done_reason=stop error=None
+  'The image features a light gray background with six distinct shapes, each labeled with a different word. The top row consists of a red rectangle labeled "Anchor," a blue oval labeled "Beacon," and a green rectangle labeled "Cipher." The bottom row includes an orange circle labeled "Dynamo," a purple'
+point ANCHOR : wall=3.9s points=[(277, 261)] box=[140, 160, 420, 360] HIT text='<points id="1">red rectangle labelled anchor</points>'
+point BEACON : wall=2.9s points=[(757, 226)] box=[620, 120, 900, 330] HIT text='<points id="1">blue ellipse labelled beacon</points>'
+point CIPHER : wall=3.5s points=[(1323, 302)] box=[1150, 180, 1500, 420] HIT text='<points id="1">green rectangle labelled cipher</points>'
+point DYNAMO : wall=2.9s points=[(351, 731)] box=[220, 600, 480, 860] HIT text='<points id="1">orange ellipse labelled dynamo</points>'
+point EMBER  : wall=2.9s points=[(900, 784)] box=[760, 640, 1040, 920] HIT text='<points id="1">purple rectangle labelled ember</points>'
+point FALCON : wall=3.5s points=[(1523, 754)] box=[1350, 620, 1720, 880] HIT text='<points id="1">teal ellipse labelled falcon</points>'
+gate 10 grounding: 6/6 points inside their shape's box; PASS
+```
+
+- **MLX picked 4 slots** for the model's 16384-token context.
+- **The server's admission prices Molmo 3's weights only:** `MLX admission is pricing weights only: no KV rule for
+  this architecture` (`Molmo3ForConditionalGeneration`), as for Qwen4. Unlike Qwen4, the runner knows the KV shape
+  (`full_context_bytes` 5.1 GB per slot), so admission charges none of the KV that its 4 slots can use.
+- **Molmo 3 sizes images itself.** Every image request logs `model does not honour the image-token budget; using its
+  own defaults`, so `image_min_tokens` and `image_max_tokens` do nothing for it.
 
 `macbook-pro-m5-max-128GB/mlx-metal`
