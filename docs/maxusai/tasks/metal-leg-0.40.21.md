@@ -1,7 +1,8 @@
 # TASK: the Metal leg of v0.40.21 (Apple Silicon, mlx-metal and metal)
 
 Claimed by the Metal host (`macbook-pro-m5-max-128GB/mlx-metal`) on 2026-12-05, at the maintainer's word. Status:
-**claimed, not started.** No GPU step has run.
+**gates 1–9 and 11 done; gate 10 waits for the maintainer's OK to pull `molmo3:8b`; gate 12 is the maintainer's call.**
+The profiles `mlx-metal-0-40-21` and `metal-0-40-21` are in `preflight/expectations.toml`.
 
 The fold (#523, branch `task/upstream-sync-0.40.21`) merged upstream v0.40.21 at `163369cb0`. Its pins are llama.cpp
 b12973, MLX `6a4891e5` and MLX-C `a26f2d58`. Apple Silicon still serves `0.40.16-dynres-0-gd50a283` (llama.cpp
@@ -74,6 +75,88 @@ upstream's `v0.40.21` tag made here. That needs no binary download.
 
 ## Results
 
-None yet.
+Every GPU step ran on the fold's native build `0.40.19-dynres-7-g26a3229` (`26a3229f8`; MLX `6a4891e5`, llama.cpp
+b12973) on a `:11437` stage against the APFS clone `~/.ollama/models-mlx-fold0421`, in production's environment, with
+production idle for 15 minutes before each step. The fold's later commits, to `354006682`, change only
+`mlxrunner/grounding_image_test.go`, docs and preflight data, so the measurements stand for its head.
+
+The results of 2026-12-05 are posted in full on #525 (the "Metal leg of v0.40.21" comment, which numbers the gates
+differently); in short, by this record's numbers:
+
+| gate | result |
+|---|---|
+| 3 | 2,671 passed, 2 failed, both attributed on #523: `TestEncoderBlocksMatchWhole` is upstream's, `TestMolmoGroundedChunkedPrefill` is ADR 0014 against upstream's new fixture, refitted in `1b2504d8d` |
+| 5 | all eight ladders byte-identical to the 0-40-16 profiles |
+| 6 | preflight `mlx-metal-0-40-21` PASS=26 SKIP=20, `metal-0-40-21` PASS=10 SKIP=22 (run-local profiles; the run files are in `preflight/runs/`); the deploy smoke 4/4 |
+| 9 | think off, A production `0.40.16-dynres-0-gd50a283` against B the fold: JSON valid 189/189 on both, contract 111 → 112 of 140, label hits 679 → 685 of 840; OCRBench v1 rows 0–199 `gemma4:31b-nvfp4` 173 → 175, `gemma4:31b-it-q4_K_M` 171 → 171 |
+| 11 | Q1–Q8 run without a panic or a Metal compiler failure; #20175 did not reproduce in 6,000 soak requests |
+
+**Not run live: #517's runner checks** (gate 6: two-pass format cells beyond the smoke, the `num_ctx` ladder and
+truncation, `draft_num_predict`, a forced OOM). On Metal they are covered only by gate 3's Go tests on a real libmlx.
+
+### Gate 7: slots (2026-12-08)
+
+`step-g7-slots.sh`: a fresh stage per cell, nothing else loaded, one load request, then four think-off requests at
+once (`num_predict` 200, temperature 0). One burst per cell: this is capacity, not throughput, and drafting makes the
+timing wall-clock driven.
+
+| model | `num_ctx` sent | served context | slots, unset | four requests at once, unset / `=1` | peak memory, unset / `=1` |
+|---|---|---|---|---|---|
+| `gemma4:12b-nvfp4` | none | 262144 | 2 | 6.9 s / 12.2 s | 7.49 GiB / 7.41 GiB |
+| `gemma4:12b-nvfp4` | 16384 | 16384 | 8 | 5.4 s / 12.5 s | 8.13 GiB / 7.41 GiB |
+| `gemma4:26b-nvfp4` | none | 262144 | 1 | 8.5 s / 9.0 s | 16.50 GiB / 16.41 GiB |
+| `gemma4:26b-nvfp4` | 16384 | 16384 | 8 | 6.7 s / 8.8 s | 16.69 GiB / 16.51 GiB |
+| `gemma4:31b-nvfp4` | none | 262144 | 1 | 44.5 s / 38.2 s | 18.12 GiB / 17.83 GiB |
+| `gemma4:31b-nvfp4` | 16384 | 16384 | 4 | 15.8 s / 33.5 s | 18.55 GiB / 18.12 GiB |
+| `qwen3.6:35b-a3b-nvfp4` | none | 262144 | 2 | 9.3 s / 13.4 s | 21.04 GiB / 20.65 GiB |
+| `qwen3.6:35b-a3b-nvfp4` | 16384 | 16384 | 8 | 9.1 s / 14.0 s | 21.37 GiB / 20.65 GiB |
+| `qwen3.8:27b-nvfp4` | none | 262144 | 1 | 34.1 s / 35.1 s | 18.98 GiB / 18.12 GiB |
+| `qwen3.8:27b-nvfp4` | 16384 | 16384 | 8 | 13.3 s / 24.8 s | 23.53 GiB / 18.84 GiB |
+| `qwen4:35b-a3b-nvfp4` | none | 262144 | 1 | 11.8 s / 13.4 s | 23.26 GiB / 23.26 GiB |
+| `qwen4:35b-a3b-nvfp4` | 16384 | 16384 | 1 | 12.4 s / 12.8 s | 23.23 GiB / 23.23 GiB |
+
+- **What MLX picks depends on `num_ctx`.** A request with no `num_ctx` is served the model's trained context (262144),
+  and the runner sizes every slot for it: 1 or 2 slots. At 16384 it picks 8, except `gemma4:31b-nvfp4` (4).
+  `qwen4:35b-a3b-nvfp4` always gets 1: its architecture has no KV rule, so `fullContextBytes` is 0
+  (`mlxrunner/parallel.go:43`).
+- **Where it picks more than one slot, the four requests finish together**, in 1.3–2.3x less time than at
+  `OLLAMA_NUM_PARALLEL=1` at 16384. The extra peak memory for this burst is at most 4.7 GiB (`qwen3.8:27b-nvfp4`).
+- **Recommendation: leave the plist without `OLLAMA_NUM_PARALLEL`.** The runner caps its own slots by the headroom it
+  sees at load (full-context bytes × slots ≤ headroom − 4 GiB), and falls back to 1 by itself. Two limits, read from
+  the code and not measured here: the headroom is read once, at load, so a model loaded later is not charged for an
+  earlier one's unused slots; and the server's admission (`mlxrunner/client.go`, `needFor`) prices one `num_ctx`
+  window of KV, not one per slot. On a shared host this matters only when several models are loaded and each runs
+  many long requests at once.
+
+### Gate 8: gemma4 image budgets after #20054 (2026-12-08)
+
+The fold keeps the fork's gemma4 MLX sizing (`llm.BudgetFillSize`, ADR 0008) and does not take #20054's declared-budget
+floor: `process_image.go` stays deleted (the fold record's resolution). It would not apply anyway: every gemma4 MLX
+checkpoint in the store declares `vision_soft_tokens_per_image` 280 (or nothing), and #20054 acts only above 280.
+
+- **At the default ceiling**, the gate 9 cells already agree: on all seven models, A and B send the same inputs and
+  get the same `prompt_eval_count` on all 27 image cases.
+- **Below it**, `step-g8-budget.sh` swept `image_max_tokens` (default, 1120, 560, 280, 140, 70) with
+  `probe_mlx_image_budget.py` on a 2048×1152 image (scaled down) and a 640×480 one (scaled up by 004's budget fill),
+  on both arms. The verdict, verbatim:
+
+```
+gemma4:12b-nvfp4         nasa_2048x1152.png   B=[1122, 1122, 549, 286, 142, 88] A=same live
+gemma4:12b-nvfp4         nasa_640x480.png     B=[1086, 1086, 562, 288, 152, 85] A=same live
+gemma4:26b-nvfp4         nasa_2048x1152.png   B=[1122, 1122, 549, 286, 142, 88] A=same live
+gemma4:26b-nvfp4         nasa_640x480.png     B=[1086, 1086, 562, 288, 152, 85] A=same live
+gemma4:31b-it-q4_K_M     nasa_2048x1152.png   B=[1122, 1122, 549, 286, 142, 88] A=same live
+gemma4:31b-it-q4_K_M     nasa_640x480.png     B=[1086, 1086, 562, 288, 152, 85] A=same live
+gemma4:31b-nvfp4         nasa_2048x1152.png   B=[1122, 1122, 549, 286, 142, 88] A=same live
+gemma4:31b-nvfp4         nasa_640x480.png     B=[1086, 1086, 562, 288, 152, 85] A=same live
+gate 8 budget sweep: PASS (16 sweeps, 0 problems)
+```
+
+### Gate 10: Molmo 3 (waiting)
+
+No Molmo 3 model is in either store. `step-g10-molmo.sh` is ready: a plain description of `visimgs/scene_hd.png`,
+then one "Point to …" grounding request (`format: "json"`, upstream's grounding document) for each of its six shapes,
+scored as a point inside that shape's ground-truth box. It needs `molmo3:8b` (= `molmo3:8b-nvfp4`, 6.91 GiB), pulled
+into the clone only with the maintainer's OK.
 
 `macbook-pro-m5-max-128GB/mlx-metal`
