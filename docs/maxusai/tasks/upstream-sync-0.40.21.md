@@ -18,7 +18,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
     licenses, sm120 in the Windows-on-Arm CUDA preset;
   - `ollama launch` and app work, which the server does not use.
 
-## Status (2026-12-09)
+## Status (2026-12-10)
 
 | gate | state |
 |---|---|
@@ -30,7 +30,8 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | 5, preflight | **CUDA: passes** (`tasks/canary-0421.sh`, 01:21-02:36, after the MLX tests, run-local profiles `cuda-0-40-21` / `mlx-cuda-0-40-21` from `tasks/exp-0421.py`). All six ladders, three on llama.cpp and three on MLX, rc=0. Preflight CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, both rc=0, as production's own post-deploy run of v0.40.19. The qwen2.5vl poison probe runs from the profile's own entry and passes. 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed** (2026-12-08): `cuda-0-40-21` / `mlx-cuda-0-40-21` and `[poison.cuda-0-40-21]`, the 0-40-19 rows carried after all six ladders measured equal to them (models, prefixes and, on llama.cpp, pixel budgets too); the 0-40-19 pair stays for the rollback target and keeps the interim stamps. The canary's runs are in `preflight/runs/`, and `test_verdicts.py` passes 291 tests |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0421.sh`, 02:36-06:31, rc=0): the fold answers byte for byte as production does in all 5 cells. `cmp_scored.py` 0 : 0 everywhere; the 26b-a4b loop gate passes, 2 against 2; 31b converged at 16384 in both arms (below) |
 | gfx1151 (`amd-server`) | gates 3-6 and think-on pass on `163369cb0`; `rocm7-0-40-21` in #528 (merged 2026-12-08), below |
-| deploy | not started: merge, tag and deploy wait for the maintainer's word. llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
+| Metal | the leg's results and the `mlx-metal-0-40-21` / `metal-0-40-21` profiles in #525 (merged 2026-12-10), [metal-leg-0.40.21.md](metal-leg-0.40.21.md) |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.21-dynres` since 2026-12-10 14:44:03 (`0.40.21-dynres-0-g3f465c2`), and its own preflight passes on both platforms (below). llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
 
 ## Native inputs
 
@@ -232,6 +233,25 @@ Production is the previous fold, so this one control isolates b12734 → b12973 
 The script's "1 / 1" NOT CONVERGED line counts ladders, not tests. All 412 files of the run are in
 `preflight-runs/gate6-0421-files`.
 
+## Deploy on CUDA (2026-12-10)
+
+On the maintainer's word, `tasks/chain-v0421-deploy.sh` took production from `v0.40.19-dynres` to the tag
+`v0.40.21-dynres` (`3f465c263`, #523's merge; tree tested first: `go build`, `go vet` and `go test ./...` pass, 81
+packages):
+- **Swap** (`tasks/swap-v0421.sh`, done 14:43:46): the tag's Go binary onto `sync-0.40.21-fold`, as
+  `maxusai/ollama:v0.40.21-dynres`.
+  - Since the image's `8649b83ec` only `docs/` and Go source changed: the fold's one Go test, and #527 from `main`
+    (an iGPU's memory pool is classified against host RAM). v0.40.19's swap refused anything outside `docs/`, which
+    #527 would have tripped; this one allows Go source, since the binary is rebuilt from the tag.
+  - All 5,316 payload files are hash-identical to the gated image, and `llama-server` reports `59b716523`.
+- **Container** (`tasks/deploy-v0421.sh`): production was idle, stopped 14:43:52, and the new one answered at 14:44:03,
+  11 s later. It sees both GPUs, and its docker settings equal the old one's except for the name and image. The
+  v0.40.19 container is kept, stopped, for rollback.
+- **Production's own preflight** (`tasks/postdeploy-v0421.sh`, to 15:32): CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11
+  SKIP=18, both rc=0, as at v0.40.19; the qwen2.5vl poison probe passes. After unload: KV cache f16 in all 9
+  allocations, two-pass on, 0 `cudaMemcpy` errors, 0 OOMs, no panic. Runs:
+  `preflight/runs/preflight-cuda-0421-prod-g3f465c2.json` and its `mlx-cuda` sibling.
+
 ## llama.cpp #33687 on the 2080 Ti (CUDA, 2026-12-08)
 
 llama.cpp #33687 reports fused MoE MMQ aborting with "invalid argument" (`mmq.cu:344`) on the first request.
@@ -430,5 +450,5 @@ Logs and the probe script: `preflight-runs/moe-33687-0421/` on the CUDA host's m
 
 ## Open
 
-- The Metal leg runs on its own host. gfx1151's is done (#528).
+- gfx1151 and Apple Silicon deploy the tag on their own hosts. Both legs are in (#528, #525).
 - Whether Qwen4 joins the served set, and its preflight rows, is the maintainer's call after the fold.
