@@ -168,6 +168,10 @@ func draftingEnabled(request request) bool {
 		// Logprobs are not yet supported on the speculative path.
 		return false
 	}
+	if request.JSONDocument {
+		// Document requests decode the model's own content without proposals.
+		return false
+	}
 	if request.DraftLimit != nil && *request.DraftLimit == 0 {
 		// draft_num_predict 0: this request does not draft.
 		return false
@@ -184,8 +188,8 @@ func (s *speculation) open(request request, layout []any) *speculationSession {
 	d := s.drafter.open(layout)
 
 	// A request that may not draft keeps a speculationSession anyway, to maintain a draft
-	// cache in lockstep (permanently parked): logprobs, or a grammar when the operator has
-	// turned OLLAMA_MLX_DRAFT_UNDER_GRAMMAR off.
+	// cache in lockstep (permanently parked): logprobs, a JSON document request, or a
+	// grammar when the operator has turned OLLAMA_MLX_DRAFT_UNDER_GRAMMAR off.
 	enabled := draftingEnabled(request)
 
 	spec := &speculationSession{

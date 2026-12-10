@@ -173,6 +173,9 @@ type CompletionRequest struct {
 	// it (ADR 0050).
 	Truncate bool
 	Shift    bool
+	// JSONDocument selects model-decoded content instead of a JSON sampling
+	// grammar (upstream's document mode).
+	JSONDocument bool
 }
 
 // requestDraftLimit maps draft_num_predict onto DraftLimit. The server sends
@@ -244,6 +247,9 @@ const maxWhitespaceRun = 22
 // bounded (see maxWhitespaceRun), behind the free thinking the response
 // begins with when there is any.
 func requestGrammar(req llm.CompletionRequest) json.RawMessage {
+	if req.JSONDocument {
+		return nil
+	}
 	schema := req.Format
 	switch string(schema) {
 	case ``, `null`, `""`:
@@ -321,6 +327,7 @@ func (c *Client) Completion(ctx context.Context, req llm.CompletionRequest, fn f
 		IncludeIntermediateMetrics: req.IncludeIntermediateMetrics,
 		Truncate:                   req.Truncate,
 		Shift:                      req.Shift,
+		JSONDocument:               req.JSONDocument,
 	}
 	if req.Options != nil {
 		creq.Options = *req.Options
