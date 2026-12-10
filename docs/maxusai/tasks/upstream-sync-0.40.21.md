@@ -33,6 +33,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | Metal | the leg's results and the `mlx-metal-0-40-21` / `metal-0-40-21` profiles in #525 (merged 2026-12-10), [metal-leg-0.40.21.md](metal-leg-0.40.21.md) |
 | deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.21-dynres` since 2026-12-10 14:44:03 (`0.40.21-dynres-0-g3f465c2`), and its own preflight passes on both platforms (below). llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
 | deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-10 14:28 (`0.40.21-dynres-0-g3f465c2`). `rocm7-0-40-21` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-10 decision](../amd-upgrade-gate.md#decision-2026-12-10--v04021-dynres-promoted-the-payload-moves-to-b12973) |
+| deploy, Apple Silicon | **done**: production on the Metal host serves the tag since 2026-12-10 17:53 (`0.40.21-dynres-0-g3f465c2`), both halves built at the tag. `mlx-metal-0-40-21` and `metal-0-40-21` pass on the tag's stage and on production, and the deploy smoke passes on both (below) |
 
 ## Native inputs
 
@@ -252,6 +253,34 @@ packages):
   SKIP=18, both rc=0, as at v0.40.19; the qwen2.5vl poison probe passes. After unload: KV cache f16 in all 9
   allocations, two-pass on, 0 `cudaMemcpy` errors, 0 OOMs, no panic. Runs:
   `preflight/runs/preflight-cuda-0421-prod-g3f465c2.json` and its `mlx-cuda` sibling.
+
+## Deploy on Apple Silicon (2026-12-10)
+
+On the maintainer's word, the Metal host took `:11435` from `v0.40.16-dynres` to the tag `v0.40.21-dynres`
+(`3f465c263`). The fold's head had passed the Metal leg's gates first ([metal-leg-0.40.21.md](metal-leg-0.40.21.md)).
+The driver scripts stay in the host's campaign directory, as for v0.40.16.
+- **Build and stage** (`tag-0421.sh`, done 14:44): both halves built at the tag in a detached worktree with
+  `CLEAN_DEPS=1` (MLX `6a4891e5`, MLX-C `a26f2d58`, llama.cpp b12973), assembled into a self-contained stage. On
+  `:11437`, against an APFS clone of production's store, in the plist's environment and under production's idle gate:
+  preflight `mlx-metal-0-40-21` PASS=26 SKIP=20 and `metal-0-40-21` PASS=10 SKIP=22, and the deploy smoke 4/4
+  (two-pass drafting in pass one on MLX, two-pass and an image on a converted GGUF, System One's 400). Runs:
+  `preflight/runs/preflight-{mlx-metal,metal}-0421-release-g3f465c2.json` and the host profile.
+- **Swap** (17:53): production was idle, with nothing loaded and no request since 2026-11-15. `launchctl bootout`,
+  then the binary and the payload (`rsync -a --delete`), each compared equal to the stage, then `launchctl bootstrap`
+  with the plist unchanged. The running process carries `OLLAMA_FORMAT_TWO_PASS=1`, `OLLAMA_KV_CACHE_TYPE=f16` and
+  `OLLAMA_MLX_DRAFT_UNDER_GRAMMAR=0`. The outgoing binary and payload are archived and compared equal to what
+  production ran; the rollback is both together ([BINARIES.md](../vision-suite/BINARIES.md)).
+- **Production's own checks** (17:54-18:05, not under the idle gate: these are production's own loads): preflight
+  `mlx-metal-0-40-21` PASS=26 SKIP=20 and `metal-0-40-21` PASS=10 SKIP=22, as on the stage, and the deploy smoke 4/4.
+  Runs: `preflight/runs/preflight-{mlx-metal,metal}-0421-prod-g3f465c2.json`. The smoke's image on
+  `gemma4:31b-it-q4_K_M` decoded as 551 tokens on production and 260 on the stage. That is the scheduler's automatic
+  batch, not the build: the request sends no `num_ctx`, so it is served at 262144, and the batch steps down to what
+  free memory allows at load (`-b/-ub` 1024 on production, 512 on the stage). llama.cpp then caps a non-causal image
+  at `n_ubatch` (`cap image_max_tokens (original=1120) to 512`), so neither reached the 1120 ceiling (ADR 0036).
+- **What changes on this host**: the plist sets no `OLLAMA_NUM_PARALLEL`, so the MLX runner picks its own slots from
+  the request's context (the Metal leg's gate 7, which recommends leaving it unset). MLX's saved chat history is no
+  longer capped at 8 GiB per runner; on macOS it is kept until free memory reaches the host's target
+  (`mlxrunner/retention.go`).
 
 ## llama.cpp #33687 on the 2080 Ti (CUDA, 2026-12-08)
 
