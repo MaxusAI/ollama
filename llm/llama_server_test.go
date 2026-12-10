@@ -3969,6 +3969,40 @@ func TestMemoryParsingWriter(t *testing.T) {
 			wantGPU:   15246.49 + 1700.98,
 			wantTotal: 15246.49 + 1700.98,
 		},
+		{
+			// From a qwen2.5vl:7b load on gfx1151 at llama.cpp b12973, whose
+			// mtmd refactor renamed both lines: the backend line is logged by
+			// mtmd_backends, and the projector's compute buffers by
+			// mtmd_context. The estimate already includes the latter.
+			name: "projector estimate follows mtmd_backends' line",
+			lines: []string{
+				"srv    load_model: [mtmd] estimated worst-case memory usage of mmproj is 1954.31 MiB (took 48.34 ms)\n",
+				"load_tensors: loading model tensors, this can take a while... (load_mode = dio)\n",
+				"load_tensors:        ROCm0 model buffer size =  4168.09 MiB\n",
+				"load_tensors:    ROCm_Host model buffer size =   292.36 MiB\n",
+				"llama_kv_cache:      ROCm0 KV buffer size =  3584.00 MiB\n",
+				"sched_reserve: reserving ...\n",
+				"sched_reserve:      ROCm0 compute buffer size =   684.08 MiB\n",
+				"mtmd_backends: using ROCm0 backend\n",
+				"mtmd_context:      ROCm0 compute buffer size =   569.70 MiB\n",
+				"mtmd_context:        CPU compute buffer size =   155.77 MiB\n",
+			},
+			wantGPU:   4168.09 + 3584 + 684.08 + 1954.31,
+			wantTotal: 4168.09 + 3584 + 684.08 + 1954.31 + 292.36,
+		},
+		{
+			// Without the estimate, the compute buffers are all that is known
+			// of the projector, so they count.
+			name: "projector compute buffers count without an estimate",
+			lines: []string{
+				"load_tensors: loading model tensors, this can take a while... (load_mode = dio)\n",
+				"load_tensors:        ROCm0 model buffer size =  4168.09 MiB\n",
+				"mtmd_backends: using ROCm0 backend\n",
+				"mtmd_context:      ROCm0 compute buffer size =   569.70 MiB\n",
+			},
+			wantGPU:   4168.09 + 569.70,
+			wantTotal: 4168.09 + 569.70,
+		},
 	}
 
 	withinKiB := func(got, want uint64) bool {

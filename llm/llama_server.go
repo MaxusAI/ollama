@@ -3755,7 +3755,9 @@ const (
 //	srv  load_model: [mtmd] estimated worst-case memory usage of mmproj is 1700.98 MiB (took 36.34 ms)
 var mmprojMemoryRegex = regexp.MustCompile(`^srv\s+load_model:\s+\[mtmd\] estimated worst-case memory usage of mmproj is ([\d.]+)\s*MiB`)
 
-var mmprojBackendRegex = regexp.MustCompile(`^(?:clip_ctx: CLIP|mtmd_subcontext:) using (\S+) backend`)
+// llama.cpp has logged the projector's backend as clip_ctx, then mtmd_subcontext,
+// then mtmd_backends (b12973).
+var mmprojBackendRegex = regexp.MustCompile(`^(?:clip_ctx: CLIP|mtmd_(?:subcontext|backends):) using (\S+) backend`)
 
 // llama-server can log request text after startup. Only loader events may
 // change which model owns subsequent buffer lines.
@@ -3772,7 +3774,7 @@ var deviceFreeRegex = regexp.MustCompile(`using device (\S+)\s+\(.*\)\s+-\s+(\d+
 // component so repeated fit/probe values can be replaced by the final load.
 // DSV4 state and LoRA are separate live allocations; the projector estimate
 // already includes CLIP compute buffers.
-var bufferSizeRegex = regexp.MustCompile(`^(llama_[A-Za-z0-9_]+|llm_load_tensors|load_tensors|sched_reserve|alloc_compute_meta|reserve_compute_meta|init_rotation|h_nextn_dev_alloc):\s+(\S+)\s+(layer input|rotation|h_nextn|model|KV|compute|output|RS|LoRA|DSV4 \S+ state)\s+buffer size\s*=\s*([\d.]+)\s*MiB`)
+var bufferSizeRegex = regexp.MustCompile(`^(llama_[A-Za-z0-9_]+|llm_load_tensors|load_tensors|sched_reserve|alloc_compute_meta|reserve_compute_meta|mtmd_context|init_rotation|h_nextn_dev_alloc):\s+(\S+)\s+(layer input|rotation|h_nextn|model|KV|compute|output|RS|LoRA|DSV4 \S+ state)\s+buffer size\s*=\s*([\d.]+)\s*MiB`)
 
 var (
 	offloadedLayersRegex      = regexp.MustCompile(`^(?:llm_)?load_tensors: offloaded\s+(\d+)/(\d+)\s+layers to GPU`)
@@ -3949,14 +3951,16 @@ func (w *memoryParsingWriter) parseLineLocked(line []byte) {
 	if match := bufferSizeRegex.FindSubmatch(line); match != nil {
 		if mib, err := strconv.ParseFloat(string(match[4]), 64); err == nil {
 			component := string(match[1])
-			if component == "reserve_compute_meta" {
+			// The projector's compute buffers: mtmd_context at b12973.
+			isProjector := component == "reserve_compute_meta" || component == "mtmd_context"
+			if isProjector {
 				// The mtmd estimate already includes its compute buffers.
 				if _, ok := w.buffers[memoryBufferKey{model: memoryModelProjector, component: "mtmd", backend: memoryBackendProjector, kind: "model"}]; ok {
 					return
 				}
 			}
 			model := w.model()
-			if component == "reserve_compute_meta" {
+			if isProjector {
 				model = memoryModelProjector
 			}
 			// Model and KV lines can name several live same-key buffers.
