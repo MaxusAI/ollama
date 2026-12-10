@@ -23,13 +23,13 @@ back to `0.32.1-gemma4budget-85ebcb79`.
 
 | | |
 |---|---|
-| Deployed image | `maxusai-ollama:0.40.19-dynres-rocm724-main-c59b2541` (promoted 2026-12-03 10:47), the `v0.40.19-dynres` tag |
-| Deployed version | `0.40.19-dynres-0-gc59b254`, a build of the tag `v0.40.19-dynres` (`c59b25413`, #517). Its native libraries are byte-identical to the fold image that passed this host's gates (#519); see the [2026-12-03 decision](#decision-2026-12-03--v04019-dynres-promoted-the-payload-moves-to-b12734) |
+| Deployed image | `maxusai-ollama:0.40.21-dynres-rocm724-main-3f465c26` (promoted 2026-12-10 14:28), the `v0.40.21-dynres` tag |
+| Deployed version | `0.40.21-dynres-0-g3f465c2`, a build of the tag `v0.40.21-dynres` (`3f465c263`, #523). Its native libraries are byte-identical to the fold image that passed this host's gates (#528); see the [2026-12-10 decision](#decision-2026-12-10--v04021-dynres-promoted-the-payload-moves-to-b12973) |
 | Build type | `Dockerfile.rocm` through `scripts/build_rocm.sh` (`ROCM_TOOLCHAIN=rocm7 AMDGPU_TARGETS=gfx1151`), on `rocm/dev-ubuntu-24.04:7.2.4-complete` ([ADR 0042](adr/0042-rocm-images-build-on-ubuntu-rocm-images.md)), as every production image since 0.34.3. It is gfx1151 only. Compat **001 + 002 + 004 + 005 + 801 + 802 + 805 + 903** since `v0.40.16-dynres` (002, 004 and 801 re-cut onto llama.cpp's `mtmd-*` files at `v0.40.19-dynres`); 908, carried through `v0.40.13-dynres`, is retired (#505): on gfx1151 it changed only MMA flash-attention kernels' code, which no served model dispatches. 805 ([ADR 0041](adr/0041-gfx1151-vision-prefill-is-bandwidth-bound.md)) is a diagnostic switch, `GGML_CUDA_FATTN_FORCE_TILE`, inert unless set; on gfx1151 it adds 64 bytes of host code and no GPU code. 802, the LM-graph node meter, is inert unless `OLLAMA_LM_NODE_STATS` is set |
 | KV cache | **f16** since 2026-09-26 07:23 ([ADR 0005](adr/0005-per-model-kv-cache-type.md)). From the 2026-08-08 cutover until then it was `q8_0` by accident; see the [2026-09-26 decision](#decision-2026-09-26--productions-kv-cache-back-to-f16) |
 | Think+format flow | **two-pass** (`OLLAMA_FORMAT_TWO_PASS=1`) since 2026-09-28, the maintainer's choice at the 0.34.4 deploy, kept at the 0.35.0 and 0.40.2-dynres.1 deploys. The default is the single pass; see the [2026-09-28 decision](#decision-2026-09-28--0344-promoted-with-the-two-pass-flow) |
-| Payload | **b12734** (`52f6e0247`) since 2026-12-03; b12177 (`6c01da627`) from 2026-11-15; b11963 (`39febd2ad`) from 2026-11-04; b11351 (`631109b34`) from 2026-10-14; b11081 (`161755f29`) from 2026-09-28 for 0.34.4 and 0.35.0; b10969 (`391fac164`) for 0.34.2 and 0.34.3. Compat 906 stays **retired**: upstream ships its own HIP `prop.integrated` revert |
-| Previous image | `maxusai-ollama:0.40.16-dynres-rocm724-main-d50a283a` (`0.40.16-dynres-0-gd50a283`, b12177) — **retained for rollback** as the stopped container `ollama-rocm-0416-d50a283a`. Before it, `0.40.13-dynres-rocm724-main-85d63681` (b11963; the stopped container `ollama-rocm-0413-85d63681`), `0.40.2-dynres.1-6-rocm724-main-9f3baafc` (the v0.40.3 fold, b11351; the stopped container `ollama-rocm-0403fold-9f3baafc`), `0.40.2-dynres.1-rocm724-main-39602449` (`0.40.2-dynres.1-0-g3960244`, b11351; the stopped container `ollama-rocm-0.40.2-dynres.1-39602449`), `0.35.0-rocm724-main-043f441a` (b11081; the stopped container `ollama-rocm-0.35.0-043f441a`, f16 and two-pass), `0.34.4-rocm724-main-b43ee8e3` (b11081 + 908; the stopped container `ollama-rocm-0.34.4-b43ee8e3`, f16 and two-pass), `0.34.3-rocm724-main-650f8fda` (b10969; the stopped container `ollama-rocm-0.34.3-650f8fda`, f16), `0.34.2-rocm724-main-f67b1aef` (the stopped container `ollama-rocm-0.34.2-f67b1aef`, recreated with f16 on 2026-09-28), `0.34.1-rocm724-main-16649e8c` (b10864 + 906) and `0.32.1-rocm-dynres-5d5b7a72` (b9888) |
+| Payload | **b12973** (`59b716523`) since 2026-12-10; b12734 (`52f6e0247`) from 2026-12-03; b12177 (`6c01da627`) from 2026-11-15; b11963 (`39febd2ad`) from 2026-11-04; b11351 (`631109b34`) from 2026-10-14; b11081 (`161755f29`) from 2026-09-28 for 0.34.4 and 0.35.0; b10969 (`391fac164`) for 0.34.2 and 0.34.3. Compat 906 stays **retired**: upstream ships its own HIP `prop.integrated` revert |
+| Previous image | `maxusai-ollama:0.40.19-dynres-rocm724-main-c59b2541` (`0.40.19-dynres-0-gc59b254`, b12734) — **retained for rollback** as the stopped container `ollama-rocm-0419-c59b2541`. Before it, `0.40.16-dynres-rocm724-main-d50a283a` (b12177; the stopped container `ollama-rocm-0416-d50a283a`), `0.40.13-dynres-rocm724-main-85d63681` (b11963; the stopped container `ollama-rocm-0413-85d63681`), `0.40.2-dynres.1-6-rocm724-main-9f3baafc` (the v0.40.3 fold, b11351; the stopped container `ollama-rocm-0403fold-9f3baafc`), `0.40.2-dynres.1-rocm724-main-39602449` (`0.40.2-dynres.1-0-g3960244`, b11351; the stopped container `ollama-rocm-0.40.2-dynres.1-39602449`), `0.35.0-rocm724-main-043f441a` (b11081; the stopped container `ollama-rocm-0.35.0-043f441a`, f16 and two-pass), `0.34.4-rocm724-main-b43ee8e3` (b11081 + 908; the stopped container `ollama-rocm-0.34.4-b43ee8e3`, f16 and two-pass), `0.34.3-rocm724-main-650f8fda` (b10969; the stopped container `ollama-rocm-0.34.3-650f8fda`, f16), `0.34.2-rocm724-main-f67b1aef` (the stopped container `ollama-rocm-0.34.2-f67b1aef`, recreated with f16 on 2026-09-28), `0.34.1-rocm724-main-16649e8c` (b10864 + 906) and `0.32.1-rocm-dynres-5d5b7a72` (b9888) |
 | Superseded pin | `0.32.1-dynres-296eb020` recorded here until 2026-09-19; the host was in fact running `5d5b7a72`, so this row had drifted from the host it describes |
 | Blocked target | `0.32.5-gemma4budget-4259c191` (built, verified, **rolled back** 2026-07-31) — never unblocked; superseded, not cleared |
 | Host | Ryzen AI Max+ 395 / Radeon 8060S, **gfx1151**, ROCm, Linux |
@@ -849,6 +849,46 @@ line should now name `0.40.2-dynres.1-6-rocm724-main-9f3baafc`.
 **How the host was confirmed idle.** As for 0.35.0: no model was loaded, and there was no POST request in the two
 minutes before the swap. `deploy-04021.sh` refuses to swap otherwise. The swap ran unattended from `after-campaign.sh`,
 once the campaign had finished and its store clone had been removed.
+
+## Decision 2026-12-10 — v0.40.21-dynres promoted, the payload moves to b12973
+
+**Outcome: promoted.** `ollama-rocm` moved from `0.40.19-dynres-0-gc59b254` to **`0.40.21-dynres-0-g3f465c2`** at
+14:28 on 2026-12-10, at the maintainer's word ("go ahead", 2026-12-10, in answer to a note that merging, tagging and
+deploying all wait for it). The swap waited for an idle host and was down about a second.
+- **The fold.** #523 (the CUDA host's, upstream v0.40.21), with this host's #528 and Metal's #525 merged into it, merged
+  to `main` as `3f465c263` and tagged `v0.40.21-dynres`.
+- **The payload moved.** b12734 → **b12973** (`59b716523`). All eight compat patches apply unchanged.
+- **The merge added #527, which no host had gated with the fold.** It was on `main` but not in the fold's branch. It
+  classifies an iGPU's memory pool against host RAM instead of a container's cgroup limit, in Go only. Before the merge,
+  `go test ./...` passed on the exact merge tree in 81 packages. Production still logs the GPU as an iGPU with 96.0 GiB
+  total and 95.8 GiB available.
+- **The settings did not change:** f16 KV, flash attention on, the two-pass flow, `OLLAMA_NUM_PARALLEL=2`. All 10 loads
+  in the post-deploy smoke and preflight launched `-np 2`, f16 and flash attention on. The store migration stays paused:
+  no load logged a migration line.
+
+**Evidence.**
+- **Gate 5:** `rocm7-0-40-21` passes, PASS=27 SKIP=5, on the release image in a canary
+  (`runs/preflight-rocm7-0421-release-g3f465c2.json`) and on production
+  (`runs/preflight-rocm7-0421-prod-g3f465c2.json`). All 24 ladder values are unchanged since b11351. The release image's
+  native libraries equal the gated fold image's (#528, built at `163369cb0`).
+- **Gate 6, think-off** (#528): the Go merge alone moves **0** cells on nemotron3, gemma4:26b-a4b, gemma4:31b and
+  qwen3.8. b12973 moves 38 to 59 cells per model. Most of the weight is in four cells that return to the values they had
+  before v0.40.19. Every case finishes with valid JSON.
+- **Gate 6, think-on** (#528): the loop gate passes. Every model finishes all 27 cases by 32768, so none needs the third
+  rung. qwen3.8's first sampled run leaned toward v0.40.19 (8 : 27); a second run of the same image leaned the other way
+  (21 : 17), so the lean was a draw.
+- **Qwen4** (#528): it runs with `draft-mtp` and no `GGML_ASSERT`, so llama.cpp#30860 does not reach gfx1151.
+
+**Rollback.**
+```
+docker stop ollama-rocm && docker rename ollama-rocm ollama-rocm-0421-rolledback &&
+docker rename ollama-rocm-0419-c59b2541 ollama-rocm &&
+docker update --restart unless-stopped ollama-rocm && docker start ollama-rocm
+```
+
+**The compose `.env` names the deployed image.** At the maintainer's word ("yes, update the .env", 2026-12-10),
+MaxusAI/ollama-deployments `8738c1d` points `OLLAMA_IMAGE` at `maxusai-ollama:0.40.21-dynres-rocm724-main-3f465c26`.
+Only that line changed.
 
 ## Decision 2026-12-03 — v0.40.19-dynres promoted, the payload moves to b12734
 
