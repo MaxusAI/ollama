@@ -32,6 +32,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | gfx1151 (`amd-server`) | gates 3-6 and think-on pass on `163369cb0`; `rocm7-0-40-21` in #528 (merged 2026-12-08), below |
 | Metal | the leg's results and the `mlx-metal-0-40-21` / `metal-0-40-21` profiles in #525 (merged 2026-12-10), [metal-leg-0.40.21.md](metal-leg-0.40.21.md) |
 | deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.21-dynres` since 2026-12-10 14:44:03 (`0.40.21-dynres-0-g3f465c2`), and its own preflight passes on both platforms (below). llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
+| deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-10 14:28 (`0.40.21-dynres-0-g3f465c2`). `rocm7-0-40-21` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-10 decision](../amd-upgrade-gate.md#decision-2026-12-10--v04021-dynres-promoted-the-payload-moves-to-b12973) |
 
 ## Native inputs
 
@@ -450,5 +451,5 @@ Logs and the probe script: `preflight-runs/moe-33687-0421/` on the CUDA host's m
 
 ## Open
 
-- gfx1151 and Apple Silicon deploy the tag on their own hosts. Both legs are in (#528, #525).
+- Apple Silicon deploys the tag on its own host. Its leg is in (#525). gfx1151 and the CUDA host serve the tag.
 - Whether Qwen4 joins the served set, and its preflight rows, is the maintainer's call after the fold.
