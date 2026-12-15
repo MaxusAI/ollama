@@ -91,8 +91,84 @@ differently); in short, by this record's numbers:
 | 9 | think off, A production `0.40.16-dynres-0-gd50a283` against B the fold: JSON valid 189/189 on both, contract 111 → 112 of 140, label hits 679 → 685 of 840; OCRBench v1 rows 0–199 `gemma4:31b-nvfp4` 173 → 175, `gemma4:31b-it-q4_K_M` 171 → 171 |
 | 11 | Q1–Q8 run without a panic or a Metal compiler failure; #20175 did not reproduce in 6,000 soak requests |
 
-**Not run live: #517's runner checks** (gate 6: two-pass format cells beyond the smoke, the `num_ctx` ladder and
-truncation, `draft_num_predict`, a forced OOM). On Metal they are covered only by gate 3's Go tests on a real libmlx.
+#517's runner checks ran live on 2026-12-10 (gate 6, below).
+
+### Gate 6: #517's runner checks, live (2026-12-10)
+
+`r517checks.py` on the fold build, under `step-r517.sh` and `step-r517-oom.sh`: the `num_ctx` ladder and ADR 0050's
+cuts and refusals on `qwen3.6:35b-a3b-nvfp4`; stop sequences, the held stop prefix and the two-pass think+format cells
+on `gemma4:26b-nvfp4` and `qwen3.6:35b-a3b-nvfp4`; `draft_num_predict` on `gemma4:26b-nvfp4`, which drafts with its
+MTP head. The gemma4 MLX vision goldens, the fifth item on #517's list, passed in gate 3.
+
+**The forced OOM is emulated inside the stage's processes.** `OLLAMA_MLX_MEMORY_LIMIT` cannot force one on Metal: the
+runner applies it only off Metal (`configureMemoryLimit`), and MLX's Metal allocator does not enforce its memory limit.
+It throws only on a buffer over `maxBufferLength`, on its resource count, or when `newBuffer` returns nil
+(`backend/metal/allocator.cpp`). `tools/allocfail/allocfail.dylib`, loaded with `DYLD_INSERT_LIBRARIES` by
+`stage-alloc.sh`, makes `-[MTLDevice newBufferWithLength:options:]` return nil for requests of
+`ALLOCFAIL_MIN_BYTES` or more while a sentinel file exists. MLX then throws `[malloc] Unable to allocate`. Nothing is
+allocated and the GPU never sees the request. The output, verbatim:
+
+```
+=== numctx
+PASS ladder num_ctx=4096: HTTP 200, /api/ps context_length [4096], runners started 1
+PASS ladder num_ctx=8192: HTTP 200, /api/ps context_length [8192], runners started 1
+PASS ladder num_ctx=16384: HTTP 200, /api/ps context_length [16384], runners started 1
+PASS reference: the long prompt fits 16384: HTTP 200, 11246 prompt tokens
+PASS generate over 4096: token cut: HTTP 200, 2050 of 11246 prompt tokens served, done_reason stop, answer 'Orrin-419'
+PASS generate over 4096 with truncate:false refused: HTTP 400: '{"error":"input length (11246 tokens) exceeds the context length (4096 tokens) set by num_ctx and truncate is off; shorten the prompt or raise num_ctx"}'
+PASS generate over 4096 with shift:false refused: HTTP 400: '{"error":"input length (11246 tokens) exceeds the context length (4096 tokens) set by num_ctx and shift is off; shorten the prompt or raise num_ctx"}'
+PASS chat over 4096: oldest turns dropped: HTTP 200/200, 12108 prompt tokens at 16384, 3056 at 4096, answer '42'
+PASS chat with an image over 4096 refused: HTTP 400: '{"error":"input length (12274 tokens) exceeds the context length (4096 tokens) set by num_ctx; a prompt with images cannot be truncated, so shorten the prompt or raise num_ctx"}'
+PASS num_ctx 400000 is capped at the model's maximum: HTTP 200, /api/ps context_length [262144]
+PASS num_predict capped at the window: HTTP 200, prompt 3077 + generated 1019 = 4096 against 4096, done_reason length
+r517 numctx: 11 pass, 0 fail
+=== stop
+PASS stop, a stop inside the text, whole: HTTP 200, done_reason stop, text 'o, three, four, five, six, seven, eight, nine, ten, eleven, '
+PASS stop, a held prefix at the end, whole: HTTP 200, done_reason stop, text 'een, fifteen, sixteen, seventeen, eighteen, nineteen, twenty'
+PASS stop, a stop inside the text, streamed: HTTP 200, done_reason stop, text 'o, three, four, five, six, seven, eight, nine, ten, eleven, '
+PASS stop, a held prefix at the end, streamed: HTTP 200, done_reason stop, text 'een, fifteen, sixteen, seventeen, eighteen, nineteen, twenty'
+PASS two-pass think+format, gemma4:26b-nvfp4, whole: HTTP 200, JSON True, thinking 577 chars, eval_count 218 over 0 chunks, done_reason stop, content '{\n  "colors": [\n    "Red",\n    "Green",\n    "Blue"\n  ]\n}'
+PASS two-pass think+format, gemma4:26b-nvfp4, streamed: HTTP 200, JSON True, thinking 600 chars, eval_count 224 over 184 chunks, done_reason stop, content '{\n  "colors": [\n    "Red",\n    "Green",\n    "Blue"\n  ]\n}'
+PASS two-pass think+format, qwen3.6:35b-a3b-nvfp4, whole: HTTP 200, JSON True, thinking 2996 chars, eval_count 811 over 0 chunks, done_reason stop, content '{\n  "colors": ["Red", "Green", "Blue"]\n}'
+PASS two-pass think+format, qwen3.6:35b-a3b-nvfp4, streamed: HTTP 200, JSON True, thinking 3179 chars, eval_count 903 over 739 chunks, done_reason stop, content '{\n  "colors": [\n    "Red",\n    "Green",\n    "Blue"\n  ]\n}'
+r517 stop: 8 pass, 0 fail
+=== draft
+PASS draft_num_predict=unset: HTTP 200, eval_count 250, stats lines 1, max_draft [6], drafted [196]
+PASS draft_num_predict=0: HTTP 200, eval_count 250, stats lines 0, max_draft [], drafted []
+PASS draft_num_predict=2: HTTP 200, eval_count 250, stats lines 1, max_draft [2], drafted [165]
+PASS draft_num_predict=8: HTTP 200, eval_count 250, stats lines 1, max_draft [5], drafted [198]
+r517 draft: 4 pass, 0 fail
+=== oom (ALLOCFAIL_MIN_BYTES=1 MiB)
+PASS load with allocfail loaded and unarmed: HTTP 200, 2 processes report ALLOCFAIL ready
+PASS armed: the long prefill fails promptly after a refused allocation: HTTP 500 after 0.0s: {"error": "{\"error\":\"mlx runner aborted: mlx: [malloc] Unable to allocate 3932160 bytes. at /opt/github/MaxusAI/ollama/.claude/worktrees/rel-0421/build/_deps/mlx-c-src/mlx/c/transforms.cpp:73\\n\\nmlx worker stack:\\n
+PASS armed: the short request admitted beside it is answered or failed, never left hanging: HTTP 500 after 0.4s: {"error": "{\"error\":\"mlx runner failed: panic: mlx: [malloc] Unable to allocate 1048576 bytes. at /opt/github/MaxusAI/ollama/.claude/worktrees/rel-0421/build
+PASS disarmed: the next request loads a fresh runner and answers: HTTP 200 after 1.0s, runners started 1, response 'OK.'
+  2 allocations refused; runner log: ['time=2026-12-10T08:38:48.803+10:00 level=ERROR source=runner.go:703 msg="Recovered a panic while evaluating a request; stopping the runner" error="mlx: [malloc] Unable to allocate 3932160 bytes. at /o', 'Error: mlx runner aborted: mlx: [malloc] Unable to allocate 3932160 bytes. at /opt/github/MaxusAI/ollama/.claude/worktrees/rel-0421/build/_deps/mlx-c-src/mlx/c/transforms.cpp:73', 'panic({0x10613a2c0?, 0x1d0a50292400?})', '\truntime/panic.go:859 +0x120']
+r517 oom: 4 pass, 0 fail
+=== oom2 (ALLOCFAIL_MIN_BYTES=2 MiB)
+PASS load, unarmed: HTTP 200
+PASS armed mid-decode: the decoding caller gets the error, not a hang or a normal finish: HTTP 500 after 1.6s: {"error": "{\"error\":\"mlx runner aborted: mlx: [malloc] Unable to allocate 3932160 bytes. at /opt/github/MaxusAI/ollama/.claude/worktrees/rel-0421/build/_deps/mlx-c-src/mlx/c/transforms.cpp:73\\n\\n
+PASS armed mid-decode: the new request gets the error: HTTP 500 after 0.1s: {"error": "{\"error\":\"mlx runner aborted: mlx: [malloc] Unable to allocate 3932160 bytes. at /opt/github/MaxusAI/ollama/.claude/worktrees/rel-0421/build/_deps/mlx-c-src/mlx/c/transforms.cpp:73\\n\\n
+PASS one recovered panic stopped the runner: 1 'Recovered a panic' lines, 1 refused allocations
+PASS disarmed: the next request loads a fresh runner and answers: HTTP 200 after 1.1s, runners started 1
+r517 oom2: 5 pass, 0 fail
+```
+
+- **`draft_num_predict` unset is not capped, by design.** The server sends -1 when neither the request nor the
+  Modelfile sets it (`requestDraftLimit`: "an MLX model's drafter is part of the model, so unset is not 'off'"), so
+  upstream's depth controller ran free and reached 6. API's default of 4 does not reach the MLX runner. Set, it caps:
+  2 held at 2, and 8 stayed under 8.
+- **The OOM threshold matters.** At allocfail's default of 64 MiB nothing was refused. A 12k-token prefill grows the
+  KV cache in blocks of about 1 MiB and reuses MLX's buffer cache, and its largest new buffer was 3.75 MiB.
+- **The 2 MiB `oom2` run is the bystander test.** The first request was admitted and decoding 1.5 s before the
+  sentinel was armed, and its own allocations (about 1 MiB) passed. The second request's prefill allocation was
+  refused. One recovered panic stopped the runner, and both callers got the same error. In the 1 MiB `oom` run the
+  second request arrived after the runner had stopped, so it tested a reload under the armed allocator, not a
+  bystander, whatever its line says.
+- **A request that races the runner's death gets the dead runner's port.** In a 1 MiB `oom2` run the decoding request
+  failed on its own allocation first. The request sent just after got HTTP 500 `Post "http://127.0.0.1:65389/v1/tokenize":
+  dial tcp 127.0.0.1:65389: connect: connection refused`, not a fresh runner; the request after that loaded one. That is
+  the server's scheduler, not #517's runner code, and it is not checked against upstream.
 
 ### Gate 7: slots (2026-12-08)
 
