@@ -1,7 +1,8 @@
 # TASK: the Metal leg of v0.40.21 (Apple Silicon, mlx-metal and metal)
 
 Claimed by the Metal host (`macbook-pro-m5-max-128GB/mlx-metal`) on 2026-12-05, at the maintainer's word. Status:
-**gates 1–11 done; gate 12, the deploy, is the maintainer's call after the tag.**
+**gates 1–12 done**: production serves the tag `v0.40.21-dynres` since 2026-12-10 17:53
+([the deploy](upstream-sync-0.40.21.md#deploy-on-apple-silicon-2026-12-10)).
 The profiles `mlx-metal-0-40-21` and `metal-0-40-21` are in `preflight/expectations.toml`.
 
 The fold (#523, branch `task/upstream-sync-0.40.21`) merged upstream v0.40.21 at `163369cb0`. Its pins are llama.cpp
