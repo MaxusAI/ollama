@@ -97,7 +97,9 @@ vision. #17487 does gemma4 (`mlxrunner/model/gemma4/gemma4.go`). They collide on
 architectural approaches to the same layer:
 
 - jessegross: `mlxrunner/media.go` + `mlxrunner/model/media.go`
-- dhiltgen: `mlxrunner/multimodal.go` + `mlxrunner/model/media_cache.go`
+- dhiltgen: `x/mlxrunner/multimodal.go` + `x/mlxrunner/model/base/media_cache.go` (the PR's own
+  paths, [at its last head](https://github.com/ollama/ollama/blob/e4611e5e6d1c64c90c73a06a8c7bee0e552b1748/x/mlxrunner/multimodal.go);
+  #17487 closed unmerged, so neither file exists in this tree)
 
 Whichever lands first sets the interface any downstream port must match. As of
 2026-08-07 both are open and neither has review comments.

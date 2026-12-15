@@ -83,7 +83,9 @@ five workflows (`test.yaml`, `latest.yaml`, `release.yaml`, `test-install.yaml`,
 `go test -count=1 -benchtime=1x ./...` ([test.yaml:412](https://github.com/ollama/ollama/blob/main/.github/workflows/test.yaml)),
 which excludes everything under `integration/` by build constraint — those files are never
 even *type-checked* in CI. The proof is sitting on `main` right now: commit `4713800b`
-(2026-07-28) deleted `integration/imagegen_test.go` but left
+(2026-07-28) deleted
+[`integration/imagegen_test.go`](https://github.com/ollama/ollama/blob/0e2e34aa86742d17265528f107ea9ddec410c951/integration/imagegen_test.go)
+but left
 `integrationTestCase("image-generation", "", runImageGeneration)` at `reg_release_test.go:120`,
 so `go test -tags=integration,release ./integration/` — the exact command in upstream's own
 README — fails to compile with `undefined: runImageGeneration`, and has for five days.

@@ -220,8 +220,10 @@ dimension looks.**
 vision position-embedding lookup at high budgets, and recommended a wide-image smoke test.
 Run 2026-07-29: all four images above returned the correct four colours **and** the correct
 orientation (including "top-to-bottom" for the tall one) at budget 1120. No crash, no
-`GGML_ASSERT`, no garbling, up to 80:1. That risk was in `model/models/gemma4/model_vision.go`,
-Go-runner code that no longer exists; nothing equivalent bites on the llama-server path.
+`GGML_ASSERT`, no garbling, up to 80:1. That risk was in
+[`model/models/gemma4/model_vision.go`](https://github.com/ollama/ollama/blob/a2b3a5e9a3956bc0700a8505580c11faf4da09b5/model/models/gemma4/model_vision.go),
+Go-runner code that upstream deleted in #17007 (`7b22ac968`); nothing equivalent bites on
+the llama-server path.
 
 ## Gotchas
 
