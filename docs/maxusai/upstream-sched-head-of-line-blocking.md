@@ -98,7 +98,7 @@ case <-s.unloadedCh:
 ## Minimal reproduction
 
 Deterministic under `testing/synctest` — no wall clock involved, fails in 0.01s.
-Drop into `server/` as `sched_probe_test.go`:
+Drop into `server/` as `sched_probe_test.go` (a probe for this write-up, never committed):
 
 ```go
 package server
@@ -186,7 +186,7 @@ panic: deadlock: all goroutines in bubble are blocked
 goroutine 68 [select (durable), synctest bubble 1]:
   server.(*Scheduler).processPending   server/sched.go:351
 goroutine 52 [chan receive (durable), synctest bubble 1]:
-  ...                                  server/sched_probe_test.go:68
+  ...                                  sched_probe_test.go:68
 ```
 
 `processPending` is parked at `sched.go:351`; the test goroutine is blocked

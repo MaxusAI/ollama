@@ -12,8 +12,9 @@ MaxusAI-fork reference. Measured 2026-08-17/18 on CUDA (RTX PRO 6000 Blackwell),
 
 > **Code references removed 2026-09-04 (ADR 0033 follow-up).** The measured
 > behaviour still holds — a constrained MLX session never drafts — but upstream's
-> grammar engine now enforces it, and `mlxrunner/constrain.go`
-> (`constrainedDecoder`, `constraintBias` and both benchmarks) has been deleted.
+> grammar engine now enforces it, and
+> [`x/mlxrunner/constrain.go`](https://github.com/MaxusAI/ollama/blob/b54d4d0d617be54df7a962af943c676a2aaedde0/x/mlxrunner/constrain.go)
+> (`constrainedDecoder`, `constraintBias` and both benchmarks) has been deleted (`bc0b60d15`).
 > The excerpts below describe the 0.32.14 implementation, not HEAD.
 
 ## The measurement
@@ -33,7 +34,9 @@ rate.
 
 ## The cause is structural, not the mask
 
-`constrainedDecoder.next` (`mlxrunner/constrain.go:130`) returns exactly one
+`constrainedDecoder.next`
+([`x/mlxrunner/constrain.go:130`](https://github.com/MaxusAI/ollama/blob/59a022f3521d3baf0567f736e4b9b3f92557feb8/x/mlxrunner/constrain.go#L130),
+as of this document) returns exactly one
 `sampler.Result` per call and feeds exactly one token into `forward`:
 
 ```go
