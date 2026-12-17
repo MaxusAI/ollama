@@ -4428,7 +4428,8 @@ model = "qwen2.5vl:3b-q4_K_M"
 # Carried from cuda-0-40-19. Checked live on the v0.40.21 fold image (sync-0.40.21-fold, 0.40.19-dynres-8-g8649b83,
 # b12973) on sm_120a, 2026-12-06, in the canary: PASS, the 1.06x-ceiling trigger decodes healthily, slot clean after
 # (runs/preflight-cuda-0421-canary-g8649b83.json). Production after the deploy (0.40.21-dynres-0-g3f465c2,
-# 2026-12-10): PASS, healthy decode, slot clean after. Neither run had the node meter, so neither has a peak.
+# 2026-12-10): PASS, healthy decode, slot clean after. Production on main past the tag (0.40.21-dynres-7-g4d6951b,
+# 2026-12-17): the same. None of these runs had the node meter, so none has a peak.
 
 [profiles.cuda-0-40-2]
 # The v0.40.2 fold (#460) moved both payload pins: llama.cpp b11081 -> b11351 (631109b34) and MLX
@@ -5902,6 +5903,9 @@ ladder = [68, 146, 578, 2306, 5186]
 #   poison probe runs from [poison.cuda-0-40-21] and passes.
 # - Production after the deploy (0.40.21-dynres-0-g3f465c2, the tag as a Go-only swap onto the fold image, payload
 #   hash-identical), 2026-12-10: PASS=21 SKIP=8 (runs/preflight-cuda-0421-prod-g3f465c2.json).
+# - Production on main past the tag (0.40.21-dynres-7-g4d6951b: #534 and #536, a Go-only swap onto the tag's image,
+#   payload hash-identical), 2026-12-17: PASS=21 SKIP=8, every check as at the tag
+#   (runs/preflight-cuda-0421-prod-g4d6951b.json).
 # version_pattern admits the v0.40.21-dynres lineage only. The fold's interim builds stamp 0.40.19-dynres-N, which
 # cuda-0-40-19 claims (its pins reject this payload), so the canary measured them against a run-local copy
 # (tasks/exp-0421.py).
@@ -6095,6 +6099,8 @@ require_nonempty_thinking = true
 #   with both GPUs visible.
 # - Production after the deploy (0.40.21-dynres-0-g3f465c2), 2026-12-10: PASS=11 SKIP=18
 #   (runs/preflight-mlx-cuda-0421-prod-g3f465c2.json), 0 cudaMemcpy errors.
+# - Production on main past the tag (0.40.21-dynres-7-g4d6951b), 2026-12-17: PASS=11 SKIP=18, every check as at the
+#   tag (runs/preflight-mlx-cuda-0421-prod-g4d6951b.json), 0 cudaMemcpy errors.
 version_pattern = '^0\.40\.21-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
 mlx_build = "6a4891e5bc7e26dbe992a552eeffc9f0e397e5e3"
 platform = "mlx-cuda"
