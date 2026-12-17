@@ -15,7 +15,8 @@ from probes import (ProbeError, TENSOR_ENV_VARS, TENSOR_MARKER,
                     root_runnable,
                     metal_tensor_discovery, mlx_build_payload, server_env,
                     ladder_image_b64, llama_cpp_build, mlx_build,
-                    mlx_describe_commit, nax_probe, parse_load_segments,
+                    mlx_describe_carry, mlx_describe_commit, nax_probe,
+                    parse_load_segments,
                     parse_pixel_lines, poison_image_b64)
 
 PASS, FAIL, SKIP, NEEDS_BASELINE, ERROR, CONTENTION = (
@@ -871,9 +872,31 @@ def check_mlx_payload_pin(profile, container, since, log_cmd=None, host=None):
                       "profile was measured on a different MLX. Re-measure "
                       "deliberately and add a new profile with provenance (ADR "
                       "0011) — do NOT edit values to go green.")
+    # The commit alone does not name the payload once the fork carries MLX
+    # patches (ADR 0051): the stamp's -carry.<id> does, and the profile records
+    # the id it was measured with as mlx_carry. Both directions fail — patches
+    # the profile never saw, and a profile measured with patches the build lacks.
+    carry, expected_carry = mlx_describe_carry(actual), profile.get("mlx_carry")
+    if carry != expected_carry:
+        have = (f"carries MLX patch set {carry}" if carry
+                else "carries no MLX patches")
+        want = (f"patch set {expected_carry}" if expected_carry
+                else "the unpatched pin")
+        return result(
+            name, FAIL, f"MLX payload {have}; the profile was measured on {want}",
+            expected=(f"{expected} carry.{expected_carry}" if expected_carry
+                      else expected),
+            actual=actual,
+            diagnosis="A carried patch (mlx/compat/mlx*/) changes the MLX "
+                      "payload under an unchanged MLX_VERSION, and the stamp's "
+                      "-carry.<id> names the set. Measure the build that carries "
+                      "it and record the id as mlx_carry in a profile with "
+                      "provenance (ADR 0011, ADR 0051) — do NOT copy an id in "
+                      "to go green.")
+    carried = f", carrying MLX patch set {carry}" if carry else ""
     return result(name, PASS,
-                  f"MLX build {short} matches the measured payload ({actual}), "
-                  f"from {source}",
+                  f"MLX build {short} matches the measured payload ({actual}"
+                  f"{carried}), from {source}",
                   expected=expected, actual=actual)
 
 

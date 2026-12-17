@@ -198,11 +198,23 @@ if(OLLAMA_MLX_BACKENDS)
 
     # Apply carried MLX and MLX-C patches to fetched sources and local overrides.
     find_package(Git REQUIRED)
-    set(OLLAMA_MLX_COMPAT_PATCH_COMMAND
-        ${CMAKE_COMMAND}
-            -DPATCH_DIR=${CMAKE_SOURCE_DIR}/mlx/compat/mlx
-            -DPATCH_LABEL=mlx/compat/mlx
-            -P ${CMAKE_SOURCE_DIR}/cmake/apply-git-patches.cmake
+    # MaxusAI: one applier run per carry directory this platform takes;
+    # mlx/compat/mlx-metal is Apple-only (cmake/mlx-carry.cmake, ADR 0051).
+    include(${CMAKE_SOURCE_DIR}/cmake/mlx-carry.cmake)
+    ollama_mlx_carry_dirs(_mlx_carry_dirs)
+    set(_mlx_patch_command)
+    foreach(_mlx_carry_dir IN LISTS _mlx_carry_dirs)
+        file(RELATIVE_PATH _mlx_carry_label "${CMAKE_SOURCE_DIR}" "${_mlx_carry_dir}")
+        if(_mlx_patch_command)
+            list(APPEND _mlx_patch_command COMMAND)
+        endif()
+        list(APPEND _mlx_patch_command
+            ${CMAKE_COMMAND}
+                -DPATCH_DIR=${_mlx_carry_dir}
+                -DPATCH_LABEL=${_mlx_carry_label}
+                -P ${CMAKE_SOURCE_DIR}/cmake/apply-git-patches.cmake)
+    endforeach()
+    set(OLLAMA_MLX_COMPAT_PATCH_COMMAND ${_mlx_patch_command}
         CACHE INTERNAL "MLX carry patches")
 
     set(_mlx_source_override FALSE)
