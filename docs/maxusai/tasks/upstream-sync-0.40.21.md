@@ -31,7 +31,7 @@ Upstream [v0.40.21](https://github.com/ollama/ollama/releases/tag/v0.40.21) (202
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0421.sh`, 02:36-06:31, rc=0): the fold answers byte for byte as production does in all 5 cells. `cmp_scored.py` 0 : 0 everywhere; the 26b-a4b loop gate passes, 2 against 2; 31b converged at 16384 in both arms (below) |
 | gfx1151 (`amd-server`) | gates 3-6 and think-on pass on `163369cb0`; `rocm7-0-40-21` in #528 (merged 2026-12-08), below |
 | Metal | the leg's results and the `mlx-metal-0-40-21` / `metal-0-40-21` profiles in #525 (merged 2026-12-10), [metal-leg-0.40.21.md](metal-leg-0.40.21.md) |
-| deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.21-dynres` since 2026-12-10 14:44:03 (`0.40.21-dynres-0-g3f465c2`), and its own preflight passes on both platforms (below). llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below) |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag `v0.40.21-dynres` since 2026-12-10 14:44:03 (`0.40.21-dynres-0-g3f465c2`), and its own preflight passes on both platforms (below). llama.cpp #33687 (fused MoE MMQ "invalid argument", also confirmed on a 2080 Ti with CUDA 13.0) does not reproduce on this host's 2080 Ti with the fold, directly or through ollama (below). **Since 2026-12-17 11:21:42 it serves `main` past the tag** (`0.40.21-dynres-7-g4d6951b`: #534 and #536, the scheduler's GPU memory counts), with the same preflight result, check for check (below) |
 | deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-10 14:28 (`0.40.21-dynres-0-g3f465c2`). `rocm7-0-40-21` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-10 decision](../amd-upgrade-gate.md#decision-2026-12-10--v04021-dynres-promoted-the-payload-moves-to-b12973) |
 | deploy, Apple Silicon | **done**: production on the Metal host serves the tag since 2026-12-10 17:53 (`0.40.21-dynres-0-g3f465c2`), both halves built at the tag. `mlx-metal-0-40-21` and `metal-0-40-21` pass on the tag's stage and on production, and the deploy smoke passes on both (below) |
 
@@ -253,6 +253,39 @@ packages):
   SKIP=18, both rc=0, as at v0.40.19; the qwen2.5vl poison probe passes. After unload: KV cache f16 in all 9
   allocations, two-pass on, 0 `cudaMemcpy` errors, 0 OOMs, no panic. Runs:
   `preflight/runs/preflight-cuda-0421-prod-g3f465c2.json` and its `mlx-cuda` sibling.
+
+## Deploy on CUDA, main past the tag (2026-12-17)
+
+On the maintainer's word ("merged both, deploy them"), `tasks/chain-main536-deploy.sh` took production from the tag to
+`main` at `4d6951b7e`, which adds two scheduler fixes:
+- #534 leaves the tensors that stay on the CPU out of a model's predicted GPU memory, and counts each model's buffers.
+- #536 carries ollama/ollama#20189: each card's memory is looked up under the name llama-server gives it. Before
+  this, a model alone on a card other than the first left that card reading as entirely free.
+
+Both were measured on this host before they merged, on the two PRs. The build is untagged and stamps
+`0.40.21-dynres-7-g4d6951b`.
+- **Swap** (`tasks/swap-main536.sh`, done 11:19:35): `main`'s Go binary onto `v0.40.21-dynres`, production's image,
+  as `maxusai/ollama:main-0.40.21-dynres-7-g4d6951b`.
+  - Since the tag only `docs/`, `README.md` and `llm/llama_server.go` with its test changed. That Go is identical to
+    the head #536 was measured at (`88a2e8ab0`).
+  - All 5,316 payload files are hash-identical to the tag's image, and `llama-server` reports `59b716523`.
+- **First attempt, rolled back** (11:19:40 to 11:20:02, 22 s without production). The new container answered, but the
+  settings check failed: docker listed `OLLAMA_MLX_DRAFT_UNDER_GRAMMAR` after the container's two other added
+  variables, where the command gave it first.
+  - Docker does not keep that order. That morning, 2 of the 13 containers created with these `-e` arguments
+    reordered them, on either image.
+  - The order means nothing while each name is set once. So `tasks/deploy-main536.sh` now sorts the added variables
+    and asserts that every name is unique.
+  - `tasks/chain-main536-resume.sh` re-ran the deploy and the preflight without rebuilding.
+- **Container** (second attempt): production was idle, stopped 11:21:30, and the new one answered at 11:21:42, 12 s
+  later. It sees both GPUs, and its docker settings equal the old one's except for the name and image. The tag's
+  container is kept, stopped, for rollback.
+- **Production's own preflight** (`tasks/postdeploy-main536.sh`, 11:21 to 12:06): CUDA PASS=21 SKIP=8 and `mlx-cuda`
+  PASS=11 SKIP=18, both rc=0.
+  - On each platform, every one of the 29 checks has the status it had at the tag.
+  - The qwen2.5vl poison probe passes.
+  - After unload: KV cache f16 in all 9 allocations, two-pass on, 0 `cudaMemcpy` errors, 0 OOMs, no panic.
+  - Runs: `preflight/runs/preflight-cuda-0421-prod-g4d6951b.json` and its `mlx-cuda` sibling.
 
 ## Deploy on Apple Silicon (2026-12-10)
 
