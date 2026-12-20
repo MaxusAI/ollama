@@ -78,6 +78,9 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
 - No served Qwen GGUF declares a maximum of its own (read from production's `/api/show`), so the flag overrides nothing.
 - The nemotron-3.5 models use the `nemotron_omni` projector, which sizes images as nemotron3's does. `VisionBudgetArch`
   now maps it too, so their images are also counted at their real size when a chat is cut to fit the context.
+- **The preflight profiles change with it.** A profile lists the bounds an arch sets by flag (`custom_bounds`), and an
+  unlisted one is a failure. The new profiles need: qwen35 without its `custom_bounds = ["min"]` line (both is the
+  default), and muse-glimmer with `custom_bounds = ["max"]` where it had `[]`. `exp-0425.py` does the CUDA one.
 - **The cost is memory.** The vision graph is now reserved for the largest allowed image at load, where it was
   reserved for a smaller one and grew. The canary has to show what that does to what fits on the card.
 - **The Go copy of the sizing code matches the payload.** `ImageTokensForSize` against the patched C++ over 6,360 image

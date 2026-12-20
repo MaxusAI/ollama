@@ -1004,11 +1004,11 @@ def check_payload_proof(expect, arch, container, since, log_cmd=None):
 
     # Which bounds this arch's flags actually set. Both, for the arches whose
     # visionServerArgs case passes --image-min-tokens AND --image-max-tokens
-    # (gemma4, nemotron_h_omni). The qwen VL family passes only the min: its max
-    # is llama.cpp's structural set_limit_image_tokens(8, 4096) ceiling and is
-    # "not tunable through --image-max-tokens" (llm/llama_server.go, on
-    # qwenVLImageMaxTokens). Demanding "(custom value)" on a bound no flag can
-    # set makes a correct build fail, so the arch declares what to expect.
+    # (gemma4, nemotron_h_omni, and the qwen VL family since the v0.40.25 fold).
+    # Before that fold the qwen VL family passed only the min, and its max was
+    # llama.cpp's own set_limit_image_tokens(8, 4096); its older profiles say
+    # custom_bounds = ["min"]. Demanding "(custom value)" on a bound no flag
+    # sets makes a correct build fail, so the arch declares what to expect.
     #
     # Checked in BOTH directions. A bound declared uncustomised that starts
     # logging as custom means a flag began being passed, which is as much a

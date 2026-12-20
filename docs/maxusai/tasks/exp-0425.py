@@ -34,6 +34,10 @@ blk = blk.replace('llama_cpp_build = "59b716523"', 'llama_cpp_build = "22089e2be
 assert blk.count('mlx_build = "6a4891e5bc7e26dbe992a552eeffc9f0e397e5e3"') == 2
 blk = blk.replace('mlx_build = "6a4891e5bc7e26dbe992a552eeffc9f0e397e5e3"',
                   'mlx_build = "30cf178bb981dfe50d6a24ac9def412f16c1bce2"')
+# qwen35's max is a flag now: the fork passes --image-max-tokens 4096 since b13494 (llama.cpp 489b7443e caps it at 2116
+# otherwise), so both bounds log as custom, which is the default when a row has no custom_bounds line
+blk, n = re.subn(r'^custom_bounds = \["min"\].*\n', '', blk, flags=re.M)
+assert n == 1, n
 s = s.rstrip('\n') + '\n\n' + blk
 open(dst, 'w').write(s)
 
@@ -45,5 +49,6 @@ for plat in ('cuda', 'mlx-cuda'):
 for pid in ('cuda-0-40-25', 'mlx-cuda-0-40-25'):
     assert e['profiles'][pid]['mlx_build'].startswith('30cf178b'), pid
 assert e['profiles']['cuda-0-40-25']['llama_cpp_build'] == '22089e2be'
+assert 'custom_bounds' not in e['expect']['cuda-0-40-25']['qwen35']
 assert e['poison']['cuda-0-40-25']['model'] == 'qwen2.5vl:3b-q4_K_M'
 print('run-local expectations:', dst, sorted(k for k in e['expect'] if k.endswith('0-40-25')))
