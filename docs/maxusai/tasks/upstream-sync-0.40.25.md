@@ -23,7 +23,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). Three new upstream tests are unclassified; controls are queued (below) |
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
-| 6 | running since 21:03 |
+| 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2: a decision for the maintainer** (below) |
 | Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
 | gfx1151 | **early check passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory and speed; one behaviour change, qwen3-vl's image cap (below), is an open decision. Gate 6 running |
 
@@ -143,6 +143,41 @@ carry the same added and removed lines as before.
 - **005 may be near retirement.** Upstream's `limit_long_edge` (15f00d216) also keeps a pinned budget under its
   ceiling, but by cutting only the long edge. 005 floors both edges, which keeps the aspect ratio closer. Dropping it
   would change pinned grids, so that needs its own ladder.
+
+## Gate 6: gemma4, fold against production (CUDA, 2026-12-20)
+
+`tasks/gate6-0425.sh`, 21:03-01:01, GPU0, suite tree `84a8f09ab`. Two arms, each a cold container per model with
+production's env, one greedy run per cell:
+- `t0425f_` / `l0425f_`: the fold, `0.40.21-dynres-10-ge7ba325` (b13494);
+- `t0425p_` / `l0425p_`: production's image, `0.40.21-dynres-7-g4d6951b` (b12973).
+
+- **Coverage:** think-off on gemma4 31b, 26b-a4b and e4b; think-on on 26b-a4b and 31b, on the full ladder 16384 → 131072.
+- **No cell errored.** Every rung launched llama-server at `-b 2048 -ub 2048`.
+- **Both arms got the same input.** In every cell, all 27 tests have the same `prompt_sha` and `prompt_eval_count`.
+- **31b and e4b answer identically.** All 84 response and thinking files of 31b and all 28 of e4b are byte-identical
+  to production's twins; their score files differ only in timings, `server_version` and `tag`. 31b converged at 16384
+  in both arms, all 27 tests on `stop`.
+- **26b-a4b answers differently.** 11 of its 84 files match. Only the mixture-of-experts model moved, so the change is
+  in b13494's expert path, not in the Go merge or the dense kernels.
+  - Think-off, `cmp_scored.py` (production → fold): 4 moves favour the fold, 10 favour production, 5 label changes,
+    in three tests. Most of it is one test: `bbox_contract_real_1img` answers in `norm1000/xyxy` where production
+    answered in `real/xyxy`, so it drops its contract (declared hits 6 → 1, IoU 0.724 → 0.145).
+  - **Think-on: the loop gate fails by one test, 3 against 2.** The rule so far has been that the fold loops in no more
+    tests than production. Production's two are v0.40.21's (`multi_3img_anchored`, `bbox_contract_reasoning`), with
+    byte-identical thinking (865,583 and 230,732 characters). The fold finishes both, and ends three others on
+    `length` at 131072: `bboxm_pin_noanc_named`, `bbox_contract_box2d_1img` and `bbox_contract_adv_real`.
+  - The three are repetition loops, not long reasoning: 98, 126 and 171 distinct lines in 4,922, 8,597 and 10,484, and
+    10, 17 and 25 distinct lines in each trace's last 400.
+  - On the 22 tests both arms finished, `cmp_scored.py` gives 4 moves for the fold and 1 for production, plus 5 label
+    changes.
+  - History, fold against production: b11081 1 vs 6 on sm_120, b11669 1 vs 2, b11963 3 vs 3, b12177 2 vs 3, b12734
+    2 vs 3, b12973 2 vs 2, **b13494 3 vs 2**.
+- **Suspected cause, not yet shown:** 622b72154 ("cuda : widen MoE MMQ tiles on Blackwell", #34769) changes the tile only
+  for expert matmuls on Blackwell, which fits a change in 26b-a4b alone on sm_120. 4530d1c83 (expert tiles kept
+  contiguous) is the other candidate. Either reorders the arithmetic; neither is a known bug.
+- One greedy path per cell: the build's behaviour, not a rate.
+
+All 412 files of the run are in `preflight-runs/gate6-0425-files`.
 
 ## Before the deploy
 
