@@ -128,12 +128,21 @@ carry the same added and removed lines as before.
 
 ## Before the deploy
 
-**MLX's disk cache needs a decision.** It is on by default, writes under the user's cache directory, may use 10 % of
-the filesystem, and leaves 5 % of it free. In production's container that directory is on the host's root disk, which
-is 98 % full, so today it would write nothing; as soon as that disk had room, it would start to fill it.
-The deploy should set `OLLAMA_KV_CACHE_DIR` to the model store's disk, or `OLLAMA_KV_CACHE_DISK_SIZE=0`. The gate
-drivers set it to 0, so that no run inherits another's prefixes. Upstream's own tests of the cache fail when their
-temporary directory is on that disk, and pass elsewhere.
+**MLX's disk cache: off, unless the maintainer wants it.** It is on by default since v0.40.22, for MLX models only.
+- **It keeps conversations on disk in a readable form.** Each saved file holds the conversation's token IDs
+  (`checkpointRecord.Keys` in `mlxrunner/checkpoint.go`) beside the KV state, so the model's tokenizer turns it back into
+  the prompt and the reply. Files are owner-only (0600, in 0700 directories) and not encrypted. They expire after 24
+  hours without use.
+- **By default it is on the wrong disk.** It writes under the user's cache directory, may use 10 % of the filesystem and
+  leaves 5 % of it free. In production's container that is the host's root disk, 98 % full. Today it would write
+  nothing there, and as soon as that disk had room it would start to fill it.
+- **So the deploy should set `OLLAMA_KV_CACHE_DISK_SIZE=0`**, which is also what the gate drivers do, so that no run
+  inherits another's prefixes. If the faster return to a long chat is wanted, `OLLAMA_KV_CACHE_DIR` must name a disk
+  with room where conversations may be stored.
+- **Its reuse rule is sound for the fork's image budgets.** A saved image matches only on position, length and content
+  digest (`matchesMedia`), and the length is the image's token budget. A restore goes through the fork's floor (ADR
+  0014), so it cannot resume inside a bidirectional image block.
+- Upstream's own tests of the cache fail when their temporary directory is on that disk, and pass elsewhere.
 
 ## What the gates must re-measure
 
