@@ -10,6 +10,8 @@
 # load or a ported test did not PASS: the first run on 2026-12-02 printed ok for 39 packages with 1041 skips, because
 # libmlx.so resolves cuBLAS, NVRTC and nvJitLink through its RPATH $ORIGIN/../cuda_v13 and only mlx_cuda_v13 had been
 # extracted. The payload now carries both directories, side by side as in the image.
+# GOTOOLCHAIN=auto: go.mod asks for go 1.26.12 since this fold and the golang:1.26 image is 1.26.11, which refuses with
+# GOTOOLCHAIN=local and runs no test at all (2026-12-20, rc 1 in three seconds). The toolchain comes from GOMODCACHE.
 set -u
 # Host values (results directory, model-store volume, production's port and container, the gate GPU and CPUs) come from
 # a private env file kept on the host, not in this public fork; gate-host.env.example names them.
@@ -40,7 +42,7 @@ echo "### GPU$GATE_GPU free $(nvidia-smi -i $GATE_GPU --query-gpu=memory.free --
 docker run --rm --name mlxtest-0425 --gpus "\"device=$GATE_GPU\"" -u 1000:1000 \
   -v "$W:/src:ro" -v "$PAY:/payload:ro" -v "$STORE:/models:ro" -v "$S/jitcache:/jit" \
   -v "$S/gocache:/gocache" -v "$S/gomodcache:/gomodcache" -w /src \
-  -e GOCACHE=/gocache -e GOMODCACHE=/gomodcache -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
+  -e GOCACHE=/gocache -e GOMODCACHE=/gomodcache -e HOME=/tmp -e GOFLAGS=-buildvcs=false -e GOTOOLCHAIN=auto \
   -e LD_LIBRARY_PATH=/payload/mlx_cuda_v13:/payload/cuda_v13 -e CUDA_PATH=/payload/mlx_cuda_v13 -e CUDA_HOME=/payload/mlx_cuda_v13 \
   -e MLX_PTX_CACHE_DIR=/jit/mlx-ptx-sm120-30cf178b-test -e OLLAMA_MODELS=/models -e OLLAMA_VISION_E2E=1 \
   golang:1.26 sh -c 'if ldd /src/build/lib/ollama/mlx_cuda_v13/libmlx.so | grep "not found"; then echo "### libmlx.so has unresolved dependencies"; exit 3; fi
