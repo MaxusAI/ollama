@@ -228,7 +228,8 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   - **The guard.** One helper, `ggml_cuda_mmq_get_nbytes_y_tile()` in
     `mmq.cuh`, sizes both the shared-memory y tile and the src1 padding. A
     compile-time guard at the end of `mmq.cu` checks it against the y load
-    loop's extent for every config of all ten config tables: one explicitly
+    loop's extent for every config of all ten config tables (since b13494 a CUDA
+    build has only its four; HIP has all ten): one explicitly
     instantiated `static_assert` per (table, type), the ROCm host's variant
     (MaxusAI/ollama#458). The guard states the requirement from the kernel's
     load loop, not from the padding helpers.
@@ -426,7 +427,7 @@ fixed set of files:
 | `002-metal-unary-cast-constexpr.patch` (upstream's, 04088e7c9; sorts after the fork's 002) | `ggml/src/ggml-metal/kernels/unary.metal` |
 | `005-llama-cpp-dynres-pinned-overshoot.patch` | `tools/mtmd/mtmd-image.cpp` |
 | `801-clip-node-stats-meter.patch` | `tools/mtmd/mtmd-subcontext.cpp` |
-| `903-fix-mmq-ids-padding.patch` | `ggml/src/ggml-cuda/mmq.cu`, `ggml/src/ggml-cuda/mmq.cuh` |
+| `903-fix-mmq-ids-padding.patch` | `ggml/src/ggml-cuda/mmq.cu`, `ggml/src/ggml-cuda/mmq-config.cuh` |
 
 Clone at the pinned tag **with history** — `git apply --3way` needs the
 pre-image blobs, and against a `--depth 1` clone it fails with "repository
