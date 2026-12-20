@@ -10,6 +10,9 @@
 # load or a ported test did not PASS: the first run on 2026-12-02 printed ok for 39 packages with 1041 skips, because
 # libmlx.so resolves cuBLAS, NVRTC and nvJitLink through its RPATH $ORIGIN/../cuda_v13 and only mlx_cuda_v13 had been
 # extracted. The payload now carries both directories, side by side as in the image.
+# /tmp is a directory on the task's disk: upstream's KV disk-cache tests (v0.40.22) write under t.TempDir() and refuse a
+# disk without their free-space reserve, which the container's own /tmp on this host's root disk is. That run read about
+# 36 such refusals as failures (2026-12-20).
 # GOTOOLCHAIN=auto: go.mod asks for go 1.26.12 since this fold and the golang:1.26 image is 1.26.11, which refuses with
 # GOTOOLCHAIN=local and runs no test at all (2026-12-20, rc 1 in three seconds). The toolchain comes from GOMODCACHE.
 set -u
@@ -26,7 +29,7 @@ ts() { date '+%F %T'; }
 echo "### MLXTEST-0425 start $(ts) head $(git -C $W rev-parse --short HEAD)"
 until docker image inspect "$IMG" >/dev/null 2>&1 || grep -q 'BUILD-0425 FAILED' $S/build-0425.log 2>/dev/null; do sleep 300; done
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "### no image"; exit 2; }
-rm -rf "$PAY"; mkdir -p "$PAY" "$S/jitcache" "$S/gocache" "$S/gomodcache"
+rm -rf "$PAY" "$S/mlxtest-tmp"; mkdir -p "$PAY" "$S/jitcache" "$S/gocache" "$S/gomodcache" "$S/mlxtest-tmp"
 cid=$(docker create "$IMG"); docker cp "$cid:/usr/lib/ollama/mlx_cuda_v13" "$PAY/" >/dev/null
 docker cp "$cid:/usr/lib/ollama/cuda_v13" "$PAY/" >/dev/null; docker rm "$cid" >/dev/null
 [ -d "$PAY/mlx_cuda_v13/include" ] || { echo "### payload has no include dir"; exit 2; }
@@ -40,7 +43,7 @@ GPU_FIT=${GPU_FIT:-$GATE_RUNS/tools/gpu-fit.sh}; . "$GPU_FIT" || { echo "### no 
 wait_fit "$(need_for gemma4:31b-nvfp4)" "MLX tests"
 echo "### GPU$GATE_GPU free $(nvidia-smi -i $GATE_GPU --query-gpu=memory.free --format=csv,noheader) $(ts)"
 docker run --rm --name mlxtest-0425 --gpus "\"device=$GATE_GPU\"" -u 1000:1000 \
-  -v "$W:/src:ro" -v "$PAY:/payload:ro" -v "$STORE:/models:ro" -v "$S/jitcache:/jit" \
+  -v "$W:/src:ro" -v "$PAY:/payload:ro" -v "$STORE:/models:ro" -v "$S/jitcache:/jit" -v "$S/mlxtest-tmp:/tmp" \
   -v "$S/gocache:/gocache" -v "$S/gomodcache:/gomodcache" -w /src \
   -e GOCACHE=/gocache -e GOMODCACHE=/gomodcache -e HOME=/tmp -e GOFLAGS=-buildvcs=false -e GOTOOLCHAIN=auto \
   -e LD_LIBRARY_PATH=/payload/mlx_cuda_v13:/payload/cuda_v13 -e CUDA_PATH=/payload/mlx_cuda_v13 -e CUDA_HOME=/payload/mlx_cuda_v13 \
