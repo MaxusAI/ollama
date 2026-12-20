@@ -193,9 +193,24 @@ production's env, one greedy run per cell:
     changes.
   - History, fold against production: b11081 1 vs 6 on sm_120, b11669 1 vs 2, b11963 3 vs 3, b12177 2 vs 3, b12734
     2 vs 3, b12973 2 vs 2, **b13494 3 vs 2**.
-- **Suspected cause, not yet shown:** 622b72154 ("cuda : widen MoE MMQ tiles on Blackwell", #34769) changes the tile only
-  for expert matmuls on Blackwell, which fits a change in 26b-a4b alone on sm_120. 4530d1c83 (expert tiles kept
-  contiguous) is the other candidate. Either reorders the arithmetic; neither is a known bug.
+- **The cause is not found.** The image's `llama-server-cuda_v13` stage was rebuilt with the image's builder, arguments
+  and cache, once as is and once per probe, each probe a temporary compat patch that was never committed. Then one
+  think-off 26b-a4b cell per library, mounted over the fold image's, as in gate 6 (`preflight-runs/attr-0425-files`):
+
+  | run | the fold's 28 response files | production's |
+  |---|---|---|
+  | control: the stage rebuilt as is (same hash as the image's library) | 28 identical | 7 |
+  | 622b72154 reverted (MoE MMQ tiles widened on Blackwell) | 28 | 7 |
+  | 4e3b93a46's three result-row bounds restored (the fix of a store past the expert rows in one-token mat-vec) | 28 | 7 |
+  | 8142a9c76 reverted (gate and up weight reads split in small-k mat-vec) | 28 | 7 |
+  | both images with `GGML_CUDA_DISABLE_FUSION=1`: fold against production | 5 | |
+
+  - The control shows the cell is deterministic across loads, so a byte comparison can attribute.
+  - 622b72154 was my first suspect, from reading the diff. It only applies when an expert sees 2 to 16 tokens, which
+    neither greedy decode (1) nor a 2048-token prefill reaches.
+  - Turning fusion off moves both images' answers (4 of 28 files unchanged on each) and leaves them different from each
+    other, so the change is not confined to fused kernels.
+  - Finding the commit takes a bisect of b12973..b13494 (about 520 commits, 9 steps of a rebuild and one cell each).
 - One greedy path per cell: the build's behaviour, not a rate.
 
 All 412 files of the run are in `preflight-runs/gate6-0425-files`.
