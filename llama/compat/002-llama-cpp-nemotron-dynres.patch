@@ -16,10 +16,10 @@ index 6e644ea97..fe619c1bf 100644
  
      inp = ggml_concat(ctx0, model.class_embedding, inp, 1);
 diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
-index 8c886b34e..8d1e1e898 100644
+index 9e37fafe7..c85bde8d6 100644
 --- a/tools/mtmd/mtmd-model.cpp
 +++ b/tools/mtmd/mtmd-model.cpp
-@@ -371,7 +371,15 @@ struct mtmd_model_loader {
+@@ -375,7 +375,16 @@ struct mtmd_model_loader {
                      } break;
                  case PROJECTOR_TYPE_NEMOTRON_V2_VL:
                      {
@@ -32,14 +32,15 @@ index 8c886b34e..8d1e1e898 100644
 +                        // ref: image_processing.py in nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning
                          get_u32(KEY_PROJ_SCALE_FACTOR, hparams.n_merge, false);
 +                        hparams.set_limit_image_tokens(256, 3328);
++                        hparams.set_default_max_tokens(3328); // the warmup reserves the largest image
                      } break;
                  case PROJECTOR_TYPE_NEMOTRON_OMNI:
                      {
 diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
-index fdac762ac..400370cf6 100644
+index bfce82a8b..239e1d0e5 100644
 --- a/tools/mtmd/mtmd.cpp
 +++ b/tools/mtmd/mtmd.cpp
-@@ -1319,7 +1319,14 @@ struct mtmd_context {
+@@ -1327,7 +1327,14 @@ struct mtmd_context {
                  } break;
              case PROJECTOR_TYPE_NEMOTRON_V2_VL:
                  {
