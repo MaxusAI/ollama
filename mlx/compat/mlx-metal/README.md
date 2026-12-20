@@ -11,7 +11,7 @@ the list of directories is in `cmake/mlx-carry.cmake`.
 | `0001-metal-cpu-wait-checks-command-buffers.patch` | A CPU wait on a GPU-signalled event raises a failed command buffer that the signal depends on, instead of returning memory the GPU never wrote | upstream MLX raises it itself |
 
 **The stamp names the set.** A tree that is the pinned commit plus exactly these patches stamps
-libmlx `-carry.<id>` instead of `-dirty`, for example `0.32.5-48-g6a4891e-carry.da003eda`. A
+libmlx `-carry.<id>` instead of `-dirty`, for example `0.32.5-108-g30cf178-carry.2f2e2132`. A
 preflight profile measured on that build records the id as `mlx_carry`. Adding, editing or
 removing a patch changes the id, and the profile must be re-measured.
 

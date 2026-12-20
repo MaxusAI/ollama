@@ -11,14 +11,18 @@ the signalling buffer on the event, and has Event::wait, Event::is_signaled and
 synchronize() check every buffer up to it, raising a failure once through the
 encoder's error.
 
-Made against MLX 6a4891e5; applies to fc344c98 with line offsets only.
+Made against MLX 30cf178b (upstream ollama v0.40.23-rc0's pin). Regenerated
+from the 6a4891e5 version for MLX's allocation-failure changes: signal_event
+records the signal before the event moves, and commit() keeps the handled
+flag in its shared Done state and records the buffer before attaching its
+handler, so a failed allocation leaves nothing to undo.
 Drop when upstream MLX raises the failure itself.
 
 diff --git a/mlx/backend/metal/device.cpp b/mlx/backend/metal/device.cpp
-index 100b74ae4..88e39ec14 100644
+index b657e0a71..8abcb7a9a 100644
 --- a/mlx/backend/metal/device.cpp
 +++ b/mlx/backend/metal/device.cpp
-@@ -552,9 +552,21 @@ void CommandEncoder::end_encoding(bool wait_in_flight) {
+@@ -578,12 +578,26 @@ void CommandEncoder::end_encoding(bool wait_in_flight) {
  #endif
  }
  
@@ -35,56 +39,121 @@ index 100b74ae4..88e39ec14 100644
 +
  void CommandEncoder::signal_event(Event event, uint64_t value) {
    end_encoding();
-   buffer_->encodeSignalEvent(event.cast<EventImpl>().mtl_event(), value);
-+  event.cast<EventImpl>().set_gpu_signal(id_, next_seq());
+   // The command buffer does not retain the event, so hold it before encoding.
+-  auto* mtl_event = event.cast<EventImpl>().mtl_event();
++  auto& impl = event.cast<EventImpl>();
++  auto* mtl_event = impl.mtl_event();
    signal_events_.push_back({std::move(event), value});
+   buffer_->encodeSignalEvent(mtl_event, value);
++  // signal_events_ keeps impl alive; event itself has been moved from.
++  impl.set_gpu_signal(id_, next_seq());
  }
  
-@@ -575,11 +587,13 @@ void CommandEncoder::commit(std::function<void()> completion) {
-   // Metal locks a command buffer's residency at commit time, so attach any
-   // sets created since the last commit first.
-   residency_sets_.attach_new_sets(queue_.get(), sets_attached_);
-+  auto handled = std::make_shared<std::atomic<bool>>(false);
-   buffer_->addCompletedHandler(
-       [&error_ = error_,
-        wait_events = std::move(wait_events_),
-        signal_events = std::move(signal_events_),
--       completion = std::move(completion)](MTL::CommandBuffer* cbuf) mutable {
-+       completion = std::move(completion),
-+       handled](MTL::CommandBuffer* cbuf) mutable {
-         if (completion) {
-           completion();
-         }
-@@ -594,9 +608,7 @@ void CommandEncoder::commit(std::function<void()> completion) {
-         bool has_error = error_.valid();
-         if (!has_error && cbuf->status() == MTL::CommandBufferStatusError) {
-           error_.set_message(
--              std::make_shared<std::string>(fmt::format(
--                  "[METAL] Command buffer execution failed: {}.",
--                  cbuf->error()->localizedDescription()->utf8String())));
-+              std::make_shared<std::string>(command_buffer_error(cbuf)));
-           has_error = true;
-         }
-         // Poison all the signaled events when error happened.
-@@ -612,7 +624,17 @@ void CommandEncoder::commit(std::function<void()> completion) {
-             event.cast<EventImpl>().signal(value);
-           }
-         }
-+        handled->store(true, std::memory_order_release);
-+        handled->notify_all();
-       });
+ void CommandEncoder::wait_event(Event event, uint64_t value) {
+@@ -615,50 +629,69 @@ void CommandEncoder::commit(std::function<void()> completion) {
+     std::vector<Event> wait_events;
+     std::vector<std::tuple<Event, uint64_t>> signal_events;
+     std::function<void()> completion;
++    // Turns true once the handler has recorded how the buffer ended (see
++    // check_completed_through).
++    std::shared_ptr<std::atomic<bool>> handled;
+   };
+   // Allocate before the events move, so a failure keeps them alive. With only
+   // done captured, std::function keeps the handler inline.
+   auto done = std::make_shared<Done>(&error_);
+-  buffer_->addCompletedHandler([done](MTL::CommandBuffer* cbuf) {
+-    auto& [error, wait_events, signal_events, completion] = *done;
+-    auto& error_ = *error;
+-    if (completion) {
+-      completion();
+-    }
+-    // If any of the waited event has error in it, poison the encoder.
+-    for (auto& event : wait_events) {
+-      if (error_.store_if_valid(event.load_error())) {
+-        break;
++  done->handled = std::make_shared<std::atomic<bool>>(false);
 +  // Forget buffers that completed cleanly, and keep this one until a CPU wait
-+  // has seen how it ended (see check_completed_through).
++  // has seen how it ended (see check_completed_through). Record it before its
++  // handler is attached, so a failed allocation leaves nothing to undo.
 +  while (!in_flight_.empty() &&
 +         in_flight_.front().cbuf->status() ==
 +             MTL::CommandBufferStatusCompleted) {
 +    in_flight_.pop_front();
 +  }
-+  in_flight_.push_back({++committed_, buffer_, std::move(handled)});
++  in_flight_.push_back({next_seq(), buffer_, done->handled});
++  try {
++    buffer_->addCompletedHandler([done](MTL::CommandBuffer* cbuf) {
++      auto& [error, wait_events, signal_events, completion, handled] = *done;
++      auto& error_ = *error;
++      if (completion) {
++        completion();
+       }
+-    }
+-    // Set error only when no error happended before, to preserve the
+-    // earliest error.
+-    bool has_error = error_.valid();
+-    if (!has_error && cbuf->status() == MTL::CommandBufferStatusError) {
+-      error_.set_message(
+-          std::make_shared<std::string>(fmt::format(
+-              "[METAL] Command buffer execution failed: {}.",
+-              cbuf->error()->localizedDescription()->utf8String())));
+-      has_error = true;
+-    }
+-    // Poison all the signaled events when error happened.
+-    if (has_error) {
+-      for (auto& [event, value] : signal_events) {
+-        event.set_error(error_);
++      // If any of the waited event has error in it, poison the encoder.
++      for (auto& event : wait_events) {
++        if (error_.store_if_valid(event.load_error())) {
++          break;
++        }
+       }
+-    }
+-    // Metal won't signal the events for us on error, manually signal them
+-    // to avoid infinite waiting.
+-    if (cbuf->status() == MTL::CommandBufferStatusError) {
+-      for (auto& [event, value] : signal_events) {
+-        event.cast<EventImpl>().signal(value);
++      // Set error only when no error happended before, to preserve the
++      // earliest error.
++      bool has_error = error_.valid();
++      if (!has_error && cbuf->status() == MTL::CommandBufferStatusError) {
++        error_.set_message(
++            std::make_shared<std::string>(command_buffer_error(cbuf)));
++        has_error = true;
+       }
+-    }
+-  });
++      // Poison all the signaled events when error happened.
++      if (has_error) {
++        for (auto& [event, value] : signal_events) {
++          event.set_error(error_);
++        }
++      }
++      // Metal won't signal the events for us on error, manually signal them
++      // to avoid infinite waiting.
++      if (cbuf->status() == MTL::CommandBufferStatusError) {
++        for (auto& [event, value] : signal_events) {
++          event.cast<EventImpl>().signal(value);
++        }
++      }
++      handled->store(true, std::memory_order_release);
++      handled->notify_all();
++    });
++  } catch (...) {
++    in_flight_.pop_back();
++    throw;
++  }
+   done->wait_events = std::move(wait_events_);
+   done->signal_events = std::move(signal_events_);
+   done->completion = std::move(completion);
    buffer_->commit();
-   buffer_ = NS::RetainPtr(queue_->commandBufferWithUnretainedReferences());
++  ++committed_;
+   buffer_ = std::move(next);
    buffer_ops_ = 0;
-@@ -627,10 +649,50 @@ void CommandEncoder::synchronize() {
+   buffer_sizes_ = 0;
+@@ -672,10 +705,50 @@ void CommandEncoder::synchronize() {
    cbuf->waitUntilCompleted();
  
    if (!exiting_) {
@@ -135,7 +204,7 @@ index 100b74ae4..88e39ec14 100644
  #ifndef NDEBUG
  void CommandEncoder::verify_graph(
      const char* primitive_name,
-@@ -1030,6 +1092,18 @@ CommandEncoder& get_command_encoder(Stream s) {
+@@ -1075,6 +1148,18 @@ CommandEncoder& get_command_encoder(Stream s) {
    return it->second;
  }
  
@@ -155,7 +224,7 @@ index 100b74ae4..88e39ec14 100644
    if (is_main_thread()) {
      static auto* encoders = new std::unordered_map<int, CommandEncoder>();
 diff --git a/mlx/backend/metal/device.h b/mlx/backend/metal/device.h
-index c0ff6a3c5..9ff173d15 100644
+index 1c1303242..c3e31f61d 100644
 --- a/mlx/backend/metal/device.h
 +++ b/mlx/backend/metal/device.h
 @@ -3,6 +3,7 @@
