@@ -7442,3 +7442,286 @@ scaling = "dynamic"
 ladder_tolerance = 2
 # prefix == 13, text_only == 13; measured with image_prefix (B8), not text_baseline
 ladder = [1034, 1034, 1034, 2306, 4082]
+
+[profiles.mlx-metal-0-40-25]
+# The v0.40.25 fold (#540) on Apple Silicon (the Metal leg, #541): MLX 6a4891e5 -> 30cf178b (MLX-C a26f2d58 ->
+# 3a683463) and llama.cpp b12973 -> b13494 (22089e2be). A new profile, not a widened mlx-metal-0-40-21 (ADR 0011,
+# ADR 0032), which stays as the rollback target's profile. The rows are 0-40-21's, carried after measurement on this
+# payload, not before:
+# - Measured 2026-12-21 on the carried fold build 0.40.21-dynres-18-g4c27407: the fold at baab49ceb plus #529 and its
+#   patch regenerated for 30cf178b (its later commits, to eef9e7d92, change no served code). A :11437 stage against
+#   APFS clones of production's models, in production's environment (two-pass, f16 KV) with OLLAMA_KV_CACHE_DISK_SIZE=0.
+# - measure_ladder.py, one fresh server per row: all five ladders equal 0-40-21's, with the same models and prefixes.
+# - Preflight: PASS=26 SKIP=20, the counts of v0.40.21's run (runs/preflight-mlx-metal-0425-carry-g4c27407.json).
+#   mlx_payload_pin reads 0.32.5-108-g30cf178-carry.2f2e2132 from the runner's engine-init line.
+# - mlx_carry: the build carries mlx/compat/mlx-metal/ (ADR 0051), so a Metal build without the carry fails
+#   mlx_payload_pin here; a carried build fails mlx-metal-0-40-21, which was measured without it.
+# version_pattern admits the v0.40.25-dynres lineage only, as cuda-0-40-25's does. The fold's interim builds stamp
+# 0.40.21-dynres-N, which mlx-metal-0-40-21 claims (its pin rejects this payload), so they were measured against a
+# run-local copy, as tasks/exp-0425.py does for CUDA.
+platform = "mlx-metal"
+version_pattern = '^0\.40\.25-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
+mlx_build = "30cf178bb981dfe50d6a24ac9def412f16c1bce2"
+mlx_carry = "2f2e2132"   # the measured build's own -carry.<id> (ADR 0051)
+llama_cpp_build = "22089e2be"
+patchset = []
+reference_image = "native macOS build — no container"
+expect_patch_marker = 1
+expect_metal_tensor_api = true
+arches = ["gemma4", "gemma4_unified", "qwen35moe", "qwen35", "muse-glimmer"]
+notes = """
+Measured 2026-12-21 on the carried fold build 0.40.21-dynres-18-g4c27407 (MLX
+0.32.5-108-g30cf178-carry.2f2e2132). Preflight on a :11437 stage against APFS clones of production's models, in
+production's environment (two-pass, f16 KV, MLX disk cache off): VERDICT PASS, PASS=26 SKIP=20
+(runs/preflight-mlx-metal-0425-carry-g4c27407.json).
+"""
+
+[expect.mlx-metal-0-40-25.gemma4]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "gemma4:31b-mlx-bf16"
+patch_stride = 48
+# Carried from mlx-metal-0-34-4, not re-observed: the native MLX path emits no
+# load_hparams line. These four fields are the Go sizing model's, which the
+# v0.40.2 fold does not touch, and the ladder below re-measured byte-identical on
+# the moved payload (MLX a59cc231). The stride arithmetic still catches a
+# hand-edit typo (test_pixel_budgets_equal_tokens_times_stride_squared).
+budgets_observed = false
+budget_min_tokens = 70   # carried, see note above
+budget_max_tokens = 1120   # carried, see note above
+image_min_pixels = 161280   # carried, see note above
+image_max_pixels = 2580480   # carried, see note above
+scaling = "flat"
+# Aspect axis, carried from 0-34-4. Not a silent carry: check_aspect_ladder runs
+# these three live on every preflight.
+aspect_ladder = { "1024x768" = 1066, "1920x480" = 1058, "768x768" = 1091 }
+ladder_tolerance = 2
+# prefix == 19, text_only == 19; measured with image_prefix (B8), not text_baseline
+ladder = [1102, 1102, 1102, 1102, 1102]
+
+[expect.mlx-metal-0-40-25.gemma4_unified]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "gemma4:12b-nvfp4"
+patch_stride = 48
+# Carried from mlx-metal-0-34-4, not re-observed: the native MLX path emits no
+# load_hparams line. These four fields are the Go sizing model's, which the
+# v0.40.2 fold does not touch, and the ladder below re-measured byte-identical on
+# the moved payload (MLX a59cc231). The stride arithmetic still catches a
+# hand-edit typo (test_pixel_budgets_equal_tokens_times_stride_squared).
+budgets_observed = false
+budget_min_tokens = 70   # carried, see note above
+budget_max_tokens = 1120   # carried, see note above
+image_min_pixels = 161280   # carried, see note above
+image_max_pixels = 2580480   # carried, see note above
+scaling = "flat"
+# Aspect axis, carried from 0-34-4. Not a silent carry: check_aspect_ladder runs
+# these three live on every preflight.
+aspect_ladder = { "1024x768" = 1066, "1920x480" = 1058, "768x768" = 1091 }
+ladder_tolerance = 2
+# prefix == 19, text_only == 19; measured with image_prefix (B8), not text_baseline
+ladder = [1102, 1102, 1102, 1102, 1102]
+
+[expect.mlx-metal-0-40-25.qwen35moe]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "qwen3.6:35b-a3b-nvfp4"
+patch_stride = 32
+# Carried from mlx-metal-0-34-4, not re-observed: the native MLX path emits no
+# load_hparams line. These four fields are the Go sizing model's, which the
+# v0.40.2 fold does not touch, and the ladder below re-measured byte-identical on
+# the moved payload (MLX a59cc231). The stride arithmetic still catches a
+# hand-edit typo (test_pixel_budgets_equal_tokens_times_stride_squared).
+budgets_observed = false
+budget_min_tokens = 64   # carried, see note above
+budget_max_tokens = 16384   # carried, see note above
+image_min_pixels = 65536   # carried, see note above
+image_max_pixels = 16777216   # carried, see note above
+scaling = "dynamic"
+# Aspect axis, carried from 0-34-4. Not a silent carry: check_aspect_ladder runs
+# these three live on every preflight.
+aspect_ladder = { "1024x768" = 770, "1920x480" = 902, "768x768" = 578 }
+ladder_tolerance = 2
+# prefix == 13, text_only == 13; measured with image_prefix (B8), not text_baseline
+ladder = [68, 146, 578, 2306, 5186]
+
+[expect.mlx-metal-0-40-25.qwen35]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "qwen3.8:27b-nvfp4"
+patch_stride = 32
+# Carried from mlx-metal-0-34-4, not re-observed: the native MLX path emits no
+# load_hparams line. These four fields are the Go sizing model's, which the
+# v0.40.2 fold does not touch, and the ladder below re-measured byte-identical on
+# the moved payload (MLX a59cc231). The stride arithmetic still catches a
+# hand-edit typo (test_pixel_budgets_equal_tokens_times_stride_squared).
+budgets_observed = false
+budget_min_tokens = 64   # carried, see note above
+budget_max_tokens = 16384   # carried, see note above
+image_min_pixels = 65536   # carried, see note above
+image_max_pixels = 16777216   # carried, see note above
+scaling = "dynamic"
+# Aspect axis, carried from 0-34-4. Not a silent carry: check_aspect_ladder runs
+# these three live on every preflight.
+aspect_ladder = { "1024x768" = 770, "1920x480" = 902, "768x768" = 578 }
+ladder_tolerance = 2
+# prefix == 13, text_only == 13; measured with image_prefix (B8), not text_baseline
+ladder = [68, 146, 578, 2306, 5186]
+
+[expect.mlx-metal-0-40-25.gemma4.think_format]
+# Carried from mlx-metal-0-34-4 unchanged, and run live against the fold's
+# default flow (single pass; OLLAMA_FORMAT_TWO_PASS=1 restores two-pass).
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[expect.mlx-metal-0-40-25.gemma4_unified.think_format]
+# Carried from mlx-metal-0-34-4 unchanged, and run live against the fold's
+# default flow (single pass; OLLAMA_FORMAT_TWO_PASS=1 restores two-pass).
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[expect.mlx-metal-0-40-25.qwen35moe.think_format]
+# Carried from mlx-metal-0-34-4 unchanged, and run live against the fold's
+# default flow (single pass; OLLAMA_FORMAT_TWO_PASS=1 restores two-pass).
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[expect.mlx-metal-0-40-25.qwen35.think_format]
+# Carried from mlx-metal-0-34-4 unchanged, and run live against the fold's
+# default flow (single pass; OLLAMA_FORMAT_TWO_PASS=1 restores two-pass).
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[expect.mlx-metal-0-40-25.muse-glimmer]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "muse-glimmer:30b-nvfp4"
+patch_stride = 28
+# Not observable: the native MLX path emits no load_hparams line. These are the Go
+# sizing constants the ladder exercises -- mlxrunner/model/glimmer/media.go:
+# maxImageTokens = 4096, and computeImageSize never upscales, so one token is the
+# floor -- and they equal what llama.cpp logs for the same model's GGUF
+# (metal-0-40-2). patch_stride = vision_patch_size 14 x vision_downsample_factor 2.
+budgets_observed = false
+budget_min_tokens = 1
+budget_max_tokens = 4096
+image_min_pixels = 784
+image_max_pixels = 3211264
+scaling = "dynamic"
+ladder_tolerance = 2
+# prefix == 59, text_only == 59; measured with image_prefix (B8), not text_baseline
+ladder = [47, 182, 779, 2995, 4082]
+
+[expect.mlx-metal-0-40-25.muse-glimmer.think_format]
+# The family's schema and allowance. glimmer's default level is "high"; measured
+# 2026-10-11 it closes its thinking well inside 4000 (about 1100 chars of thinking
+# on the smoke's schema), under production's OLLAMA_FORMAT_TWO_PASS=1 and in
+# single pass alike.
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[profiles.metal-0-40-25]
+# The llama.cpp half of Apple Silicon at b13494 (22089e2be), beside mlx-metal-0-40-25; same version pattern and the
+# same build. All eight compat patches apply at b13494 after five re-cuts (the fold record's gate 3); none of 805/903
+# compiles on Metal. Two rows change, both read from the stage's load log by measure_ladder.py: qwen35 sets both image
+# bounds by flag now, and muse-glimmer its max (see the rows). The ladders, budgets and pixel limits equal 0-40-21's.
+platform = "metal"
+version_pattern = '^0\.40\.25-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
+llama_cpp_build = "22089e2be"
+patchset = ["001", "002", "004", "005", "801", "802", "805", "903"]
+reference_image = "native macOS build — no container"
+expect_patch_marker = 1
+arches = ["muse-glimmer", "gemma4", "qwen35"]
+notes = """
+Measured 2026-12-21 on the carried fold build 0.40.21-dynres-18-g4c27407, as mlx-metal-0-40-25. Preflight on a :11437
+stage, as there: VERDICT PASS, PASS=10 SKIP=22 (runs/preflight-metal-0425-carry-g4c27407.json).
+"""
+
+[expect.metal-0-40-25.muse-glimmer]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "muse-glimmer:30b"
+patch_stride = 28
+budget_min_tokens = 1
+budget_max_tokens = 4096
+image_min_pixels = 784
+image_max_pixels = 3211264
+custom_bounds = ["max"]   # b13494 caps muse-glimmer at 1024 tokens by default, so the fork passes
+                          # --image-max-tokens 4096 (visionServerArgs); no floor, so the min stays the file's
+scaling = "dynamic"
+ladder_tolerance = 2
+# prefix == 59, text_only == 59; measured with image_prefix (B8), not text_baseline
+ladder = [47, 182, 779, 2995, 4082]
+
+[expect.metal-0-40-25.muse-glimmer.think_format]
+# As the MLX row's. Think on, so this path is not the one #464 fixes (format with
+# thinking OFF leaked <|eot|> on GGUF); with thinking on both builds return clean
+# JSON.
+schema.type = "object"
+schema.required = ["facts"]
+schema.properties.facts.type = "array"
+schema.properties.facts.items.type = "string"
+num_predict = 4000
+require_nonempty_response = true
+require_valid_json = true
+require_nonempty_thinking = true
+
+[expect.metal-0-40-25.gemma4]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "gemma4:31b-it-q4_K_M"
+patch_stride = 48
+budget_min_tokens = 70
+budget_max_tokens = 1120
+image_min_pixels = 161280
+image_max_pixels = 2580480
+scaling = "flat"   # verify: flat is correct under 004, wrong for a dynres arch
+ladder_tolerance = 2
+# prefix == 19, text_only == 19; measured with image_prefix (B8), not text_baseline
+ladder = [1102, 1102, 1102, 1102, 1102]
+
+[expect.metal-0-40-25.qwen35]
+status = "measured"
+measured_on = "2026-12-21"   # re-measured on the carried v0.40.25 fold build, byte-identical
+model = "qwen3.8:27b-q4_K_M"
+patch_stride = 32
+budget_min_tokens = 1024
+budget_max_tokens = 4096
+image_min_pixels = 1048576
+image_max_pixels = 4194304
+# no custom_bounds line: both bounds are flags since b13494, whose 489b7443e caps a Qwen-VL image at
+# 2116 tokens unless --image-max-tokens is passed; the load log marks both "(custom value)"
+scaling = "dynamic"
+ladder_tolerance = 2
+# prefix == 13, text_only == 13; measured with image_prefix (B8), not text_baseline
+ladder = [1034, 1034, 1034, 2306, 4082]
