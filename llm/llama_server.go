@@ -1426,11 +1426,13 @@ func visionServerArgs(modelArch string, opts api.Options) []string {
 		// The ceiling is explicit since b13494: 489b7443e (llama.cpp #33377) caps
 		// an image at 46*46 = 2116 tokens unless a custom max is passed, which
 		// would shrink every image above ~1.66 Mpx (qwen2.5vl) or ~2.17 Mpx
-		// (qwen3vl) that the family served at up to 4096 tokens, and leave
-		// MaxImageTokens and ImageTokensForSize counting tokens nobody sends.
+		// (qwen3vl) and leave MaxImageTokens and ImageTokensForSize counting
+		// tokens nobody sends. Each arch gets the ceiling it was served at
+		// before b13494 (qwenVLImageMaxTokensFor): 16384 for qwen3vl and
+		// qwen3vlmoe, 4096 for the others.
 		return []string{
 			"--image-min-tokens", strconv.Itoa(qwenVLImageMinTokens),
-			"--image-max-tokens", strconv.Itoa(qwenVLImageMaxTokens),
+			"--image-max-tokens", strconv.Itoa(qwenVLImageMaxTokensFor(modelArch)),
 		}
 	case "qwen4exp", "glmocr", "muse-glimmer":
 		// The same default cap (2116 for qwen4exp's Qwen3-VL projector and for
@@ -1537,10 +1539,22 @@ const (
 	// llama.cpp's set_limit_image_tokens(8, 4096) default floor.
 	qwenVLImageMinTokens = 1024
 
-	// qwenVLImageMaxTokens is the structural ceiling from llama.cpp's
-	// set_limit_image_tokens(8, 4096) for the qwen VL projector family; it is
-	// not tunable through --image-max-tokens.
+	// qwenVLImageMaxTokens is the ceiling of qwen2vl, qwen25vl, qwen35 and
+	// qwen35moe: llama.cpp's set_limit_image_tokens(8, 4096) for their
+	// projectors, passed as --image-max-tokens since b13494. Not tunable
+	// through ImageMaxTokens.
 	qwenVLImageMaxTokens = 4096
+
+	// qwen3VLImageMaxTokens is the ceiling of qwen3vl and qwen3vlmoe.
+	// llama/compat's handle_qwen3vl_clip copies the file's vision.longest_edge
+	// into clip.vision.image_max_pixels and uses 16777216 when the key is
+	// missing; 16777216 px over a 32×32 px token is 16384 tokens. That is the
+	// default of Qwen3-VL's own preprocessor, and the value the served
+	// qwen3-vl files declare, so a constant gives what the files ask for. They
+	// were served at it until b13494. At 4096, a 3840×2160 image fell from 8160
+	// tokens to 4080, and qwen3-vl:30b read 76 of 180 small codes on 4K pages
+	// against 124 at 16384 (tasks/upstream-sync-0.40.25.md, gfx1151).
+	qwen3VLImageMaxTokens = 16384
 
 	// llamaCppImageMaxTokens is the ceiling qwen4exp's, glmocr's and
 	// muse-glimmer's projectors set with set_limit_image_tokens, before llama.cpp's default
@@ -1557,6 +1571,20 @@ const (
 	defaultImageTokensEstimate = 768
 )
 
+// qwenVLImageMaxTokensFor returns the --image-max-tokens ceiling of a qwen VL
+// arch: qwen3VLImageMaxTokens for qwen3vl and qwen3vlmoe, whose files declare
+// their own, and qwenVLImageMaxTokens for the rest of the family.
+// visionServerArgs, MaxImageTokens and ImageTokensForSize all read it, so the
+// flag and the Go-side token counts cannot drift apart.
+func qwenVLImageMaxTokensFor(modelArch string) int {
+	switch modelArch {
+	case "qwen3vl", "qwen3vlmoe":
+		return qwen3VLImageMaxTokens
+	default:
+		return qwenVLImageMaxTokens
+	}
+}
+
 // MaxImageTokens returns a conservative worst-case estimate of the context
 // cost of one image for modelArch, for the server-side truncation heuristics.
 // It charges the ceiling the projector enforces (resolved from opts exactly as
@@ -1569,7 +1597,7 @@ const (
 func MaxImageTokens(modelArch string, opts api.Options) int {
 	switch modelArch {
 	case "qwen2vl", "qwen25vl", "qwen3vl", "qwen3vlmoe", "qwen35", "qwen35moe":
-		return qwenVLImageMaxTokens + imageMarkerTokens
+		return qwenVLImageMaxTokensFor(modelArch) + imageMarkerTokens
 	case "gemma3":
 		return gemma3ImageTokens + imageMarkerTokens
 	case "gemma4":
@@ -1677,7 +1705,7 @@ func ImageTokensForSize(modelArch string, opts api.Options, width, height int) (
 	case "qwen2vl", "qwen25vl":
 		return smartResizeTokens(width, height, qwen2VLImageAlign, qwenVLImageMinTokens, qwenVLImageMaxTokens) + imageMarkerTokens, true
 	case "qwen3vl", "qwen3vlmoe", "qwen35", "qwen35moe":
-		return smartResizeTokens(width, height, qwen3VLImageAlign, qwenVLImageMinTokens, qwenVLImageMaxTokens) + imageMarkerTokens, true
+		return smartResizeTokens(width, height, qwen3VLImageAlign, qwenVLImageMinTokens, qwenVLImageMaxTokensFor(modelArch)) + imageMarkerTokens, true
 	case "gemma4":
 		// 004 budget-fill sizing: every image is scaled (up or down) to fill
 		// the ladder-snapped ceiling; the min bound is a no-op.

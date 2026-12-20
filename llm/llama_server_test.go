@@ -1726,14 +1726,18 @@ func TestVisionServerArgs(t *testing.T) {
 			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
 		},
 		{
+			// The file's own ceiling (16777216 px = 16384 tokens), which compat
+			// passes to the projector and b13494's default cap would cut to 2116.
 			name: "qwen3vl",
 			arch: "qwen3vl",
-			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "16384"},
 		},
 		{
+			// The file's own ceiling (16777216 px = 16384 tokens), which compat
+			// passes to the projector and b13494's default cap would cut to 2116.
 			name: "qwen3vlmoe",
 			arch: "qwen3vlmoe",
-			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "16384"},
 		},
 		{
 			// Loads as PROJECTOR_TYPE_QWEN3VL via handle_qwen35_like_clip()'s
@@ -1954,6 +1958,23 @@ func TestMaxImageTokens(t *testing.T) {
 			want: 4098,
 		},
 		{
+			// qwen3vl and qwen3vlmoe keep their files' 16384-token ceiling.
+			name: "qwen3vl",
+			arch: "qwen3vl",
+			want: 16386,
+		},
+		{
+			name: "qwen3vlmoe",
+			arch: "qwen3vlmoe",
+			want: 16386,
+		},
+		{
+			name: "qwen3vl ignores ImageMaxTokens",
+			arch: "qwen3vl",
+			opts: api.Options{Runner: api.Runner{ImageMaxTokens: 64}},
+			want: 16386,
+		},
+		{
 			// The qwen ceiling is not tunable via ImageMaxTokens.
 			name: "qwen35 ignores ImageMaxTokens",
 			arch: "qwen35",
@@ -2104,6 +2125,12 @@ func TestImageTokensForSize(t *testing.T) {
 		{name: "qwen35 1920x1080", arch: "qwen35", w: 1920, h: 1080, want: 2042, wantOK: true},
 		{name: "qwen35 1568x1568", arch: "qwen35", w: 1568, h: 1568, want: 2403, wantOK: true},
 		{name: "qwen35 3000x2000", arch: "qwen35", w: 3000, h: 2000, want: 4058, wantOK: true},
+		// 3840x2160 on gfx1151 (2026-12-20): prompt_eval_count less the 66 text tokens was 4082 at the 4096 cap
+		// and 8162 at 16384, the ceiling qwen3vl and qwen3vlmoe keep. Under both caps they count as qwen35 does.
+		{name: "qwen35 3840x2160", arch: "qwen35", w: 3840, h: 2160, want: 4082, wantOK: true},
+		{name: "qwen3vl 3840x2160", arch: "qwen3vl", w: 3840, h: 2160, want: 8162, wantOK: true},
+		{name: "qwen3vlmoe 3840x2160", arch: "qwen3vlmoe", w: 3840, h: 2160, want: 8162, wantOK: true},
+		{name: "qwen3vlmoe 1920x1080", arch: "qwen3vlmoe", w: 1920, h: 1080, want: 2042, wantOK: true},
 		// qwen25vl: same budget on a 28px grid (patch 14 × merge 2).
 		{name: "qwen25vl 640x480", arch: "qwen25vl", w: 640, h: 480, want: 1038, wantOK: true},
 		{name: "qwen25vl 1920x1080", arch: "qwen25vl", w: 1920, h: 1080, want: 2693, wantOK: true},
