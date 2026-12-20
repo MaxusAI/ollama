@@ -96,3 +96,44 @@ things break for this fork:
   - CUDA, and GPU-side waits (`Event::wait(Stream)`, fences);
   - what failed on the reporter's machine. The patch makes the read that depends on a failed
     buffer throw, instead of returning stale memory.
+
+## Amendment 2026-12-20: the patch regenerated for MLX 30cf178b (the v0.40.25 fold)
+
+The v0.40.25 fold moves `MLX_VERSION` from `6a4891e5` to `30cf178b`, and the patch as first cut fails there,
+in `mlx/backend/metal/device.cpp`. As decided above, the applier stopped the build rather than carry a
+partial patch. Between the two pins, MLX reworked the paths the patch edits to recover from allocation
+failures:
+- `signal_event` moves the event into `signal_events_` before encoding;
+- `commit()` keeps its completion handler's state in a shared `Done` and makes the next buffer before
+  committing.
+
+The regenerated patch:
+- records the signal before the event moves;
+- keeps the `handled` flag in `Done`;
+- records the buffer before attaching its handler, so a failed allocation leaves nothing to undo.
+
+Its diff is exactly MLX commit `eead09184` on `30cf178b`.
+
+- **The id moves `da003eda` → `2f2e2132`.** The fold's carried build stamps libmlx
+  `0.32.5-108-g30cf178-carry.2f2e2132` (`0.40.21-dynres-18-g4c27407`, M5 Max, macOS 26.7.3). Its first
+  Metal profile pins `mlx_carry = "2f2e2132"`, measured on that build. The Consequences above name
+  `da003eda`, which no build carries any more.
+- **It does what the first cut did, on the fork's own payloads.** `failtest.cpp` replays the PLE
+  read-back: 51 scalar adds in one command buffer, with the eval's signal alone in the next. It was
+  linked to the fold's payload with and without the carry:
+
+  | case | without the carry | with the carry |
+  |---|---|---|
+  | no injected failure | ok × 6 | ok × 6 |
+  | 4th buffer fails (51 dispatches, no signal) | ok ok ok **STALE** ERROR ok | ok ok ok **ERROR** ok ok |
+  | 4th buffer fails while holding the signal (20 dispatches) | ok ok ok ERROR ok ok | ok ok ok ERROR ok ok |
+
+  MLX's own `tests/alloc_failure_tests.cpp` passes on the regenerated patch: 9 of 9 test cases,
+  824 assertions, against 803 unpatched. The 21 extra assertions are the patch's own allocation points
+  (measured 2026-12-15 on the MLX branch).
+- **Still needed.** At `30cf178b`, upstream still reports a failed command buffer only from its
+  completion handler, so a CPU wait can still wake before that handler runs.
+- **Upstream ollama v0.40.23 removed the GPU read-back that motivated this ADR.** Qwen4's
+  host-backed PLE row IDs are now hashed on the host, and an out-of-range ID returns an error rather
+  than panicking. Other CPU reads of MLX arrays remain, such as token history and input IDs, and they
+  can still hit the defect this patch covers.
