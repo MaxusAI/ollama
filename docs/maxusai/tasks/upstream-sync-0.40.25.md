@@ -20,7 +20,10 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
 | 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has not run yet; its drivers are in (`tasks/mmq-0425-gate.sh`) |
 | 4, image | **built** 2026-12-20 18:56 in 3 h 27 min: `maxusai/ollama:sync-0.40.25-fold` from `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325`, llama-server `22089e2be`, libmlx `0.32.5-108-g30cf178`. Served code has not changed since |
-| MLX tests, 5 and 6 | running. The first chain stopped at the MLX tests without running one: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). The second chain started 19:02 |
+| MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). Three new upstream tests are unclassified; controls are queued (below) |
+| 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
+| 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
+| 6 | running since 21:03 |
 | Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
 | gfx1151 | **early check passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory and speed; one behaviour change, qwen3-vl's image cap (below), is an open decision. Gate 6 running |
 
@@ -163,6 +166,9 @@ carry the same added and removed lines as before.
 
 - **MLX, dense nvfp4:** the vision goldens and the MLX ladders, for the scale that now goes through the kernel.
 - **Vision memory:** free VRAM after a load of qwen2.5vl, qwen3.8 and nemotron-3.5 on the fold and on production.
+  The canary's runner logs give the vision encoder's compute buffer on CUDA0 at load, v0.40.21 -> fold: nemotron3
+  517 -> 526 MiB, gemma4:31b 151 -> 703, qwen3.8:27b 248 -> 480, qwen2.5vl:3b 570 -> 1430. The gfx1151 host measured
+  the whole runner: up to +0.8 GiB at load, and within 0.08 GiB of production after the first large image.
 - **Image grids:** the token ladders of every profile. They should not move.
 - **gemma4 loops:** the full think-on ladder on 26b-a4b and 31b, for the flash-attention commits.
 - **903:** the guard-page gate on sm_75 and sm_120a, for the MMQ commits.
