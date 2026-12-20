@@ -19,9 +19,10 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 1, the merge | **done**: `7462d4d31`. 20 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` with Go 1.26.12 (86 packages ok). The MLX tests skip there, without libmlx; `mlxtest-0425.sh` runs them on the image's CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
 | 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has not run yet; its drivers are in (`tasks/mmq-0425-gate.sh`) |
-| 4, image | building: `tasks/build-0425.sh` at `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325` |
-| MLX tests, 5 and 6 | not run; drivers `mlxtest-0425.sh`, `canary-0425.sh` and `gate6-0425.sh` are in |
-| gfx1151, Metal | not run. What each must check is below |
+| 4, image | **built** 2026-12-20 18:56 in 3 h 27 min: `maxusai/ollama:sync-0.40.25-fold` from `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325`, llama-server `22089e2be`, libmlx `0.32.5-108-g30cf178`. Served code has not changed since |
+| MLX tests, 5 and 6 | running. The first chain stopped at the MLX tests without running one: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). The second chain started 19:02 |
+| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
+| gfx1151 | **early check passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory and speed; one behaviour change, qwen3-vl's image cap (below), is an open decision. Gate 6 running |
 
 ## Native inputs
 
@@ -69,13 +70,24 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
 
 | served models | ceiling until now | b13494's default | now passed |
 |---|---|---|---|
-| qwen2.5vl, qwen3-vl, qwen3.5, qwen3.6, qwen3.8 (GGUF) | 4096 | 2116 | 4096, with the 1024 floor as before |
+| qwen2.5vl, qwen3.5, qwen3.6, qwen3.8 (GGUF) | 4096 | 2116 | 4096, with the 1024 floor as before |
+| qwen3-vl (`qwen3vl`, `qwen3vlmoe`) | the file's `vision.longest_edge`; 16384 when the key is missing | 2116 | 4096, with the 1024 floor. **Halves a 4K image: an open decision, below** |
 | qwen4 | 4096 | 2116 | 4096 |
 | muse-glimmer (GGUF) | 4096 | 1024 | 4096 |
 | nemotron-3.5 super and bolt | 3328, from their metadata | 2116 | 256 to 3328, as nemotron3 |
 | glmocr (not served here) | 4096 | 2116 | 4096 |
 
-- No served Qwen GGUF declares a maximum of its own (read from production's `/api/show`), so the flag overrides nothing.
+- No served Qwen GGUF declares a maximum of its own (read from production's `/api/show`), so the flag overrides nothing
+  for them. qwen3-vl is the exception: our compat handler copies `vision.longest_edge` into the projector's maximum, and
+  uses 16777216 pixels when the key is missing.
+- **Open decision: qwen3-vl's cap.** The gfx1151 host measured a 3840×2160 image on qwen3-vl:30b at 8160 tokens on
+  production and 4080 on the fold. Upstream Ollama v0.40.25 passes only the floor, so it serves 2116. Production on the
+  CUDA host has not loaded qwen3-vl since 2026-12-17, and its store holds only the 2b and 4b thinking models. The
+  proposal on the PR:
+  - if a reading test on 4K pages shows the higher cap reads better, and its load memory fits, pass the file's own
+    ceiling for those two architectures, and make `ImageTokensForSize` and `MaxImageTokens` use the same value;
+  - if not, keep 4096.
+  - Either way, `visionServerArgs`' comment ("served at up to 4096") is wrong for them and gets corrected.
 - The nemotron-3.5 models use the `nemotron_omni` projector, which sizes images as nemotron3's does. `VisionBudgetArch`
   now maps it too, so their images are also counted at their real size when a chat is cut to fit the context.
 - **The preflight profiles change with it.** A profile lists the bounds an arch sets by flag (`custom_bounds`), and an
@@ -157,7 +169,9 @@ carry the same added and removed lines as before.
 - **The build stamp claims the wrong profile.** The fold's builds stamp `0.40.21-dynres-N-g<sha>`, which `cuda-0-40-21`
   claims with the old pins. The canary measures against a run-local copy (`tasks/exp-0425.py`) until `cuda-0-40-25`
   exists.
-- **Metal:** `go test ./mlxrunner/model/qwen4_exp/ ./mlxrunner/model/qwen3_5/`, for the expert kernels.
+- **Metal:** `go test ./mlxrunner/model/qwen4_exp/ ./mlxrunner/model/qwen3_5/`, for the expert kernels. Upstream's
+  `randomExpertBank` drew global scales in upstream's ×2688 form, so every expert output came out 2688 times too large
+  and three tests failed on cancellation; it now draws in the stored form (`76c863d81`).
 - **gfx1151:** 903 under hipcc, where the guard must name all ten tables.
 
 ## Upstream state of what the fork carries (2026-12-20)
