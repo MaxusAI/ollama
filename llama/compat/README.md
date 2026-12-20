@@ -226,7 +226,7 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
     `docs/maxusai/tasks/mmq-jpad-cost.cu` prints the comparison;
     `tasks/mmq-successor-results/jpad-cost.txt` is its output.
   - **The guard.** One helper, `ggml_cuda_mmq_get_nbytes_y_tile()` in
-    `mmq.cuh`, sizes both the shared-memory y tile and the src1 padding. A
+    `mmq-config.cuh` (`mmq.cuh` before b13494), sizes both the shared-memory y tile and the src1 padding. A
     compile-time guard at the end of `mmq.cu` checks it against the y load
     loop's extent for every config of all ten config tables (since b13494 a CUDA
     build has only its four; HIP has all ten): one explicitly
