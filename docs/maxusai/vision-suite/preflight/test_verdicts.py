@@ -2049,6 +2049,81 @@ class TestCudaProfilesForTheV0421Fold(unittest.TestCase):
                 self.assertEqual(new[arch]["measured_on"], "2026-12-06", f"{pid} {arch}")
 
 
+class TestCudaProfilesForTheV0425Fold(unittest.TestCase):
+    """ADR 0011 and ADR 0032 on the CUDA host. The v0.40.25 fold (#540) moves llama.cpp b12973 -> b13494 and MLX
+    6a4891e5 -> 30cf178b, so CUDA builds of the v0.40.25-dynres lineage get cuda-0-40-25 and mlx-cuda-0-40-25,
+    measured on the fold image 0.40.21-dynres-10-ge7ba325 (sm_120a) through a run-local expectations copy.
+
+    The interim stamps (0.40.21-dynres-N) stay on the 0-40-21 pair, the rollback target's, and payload_pin is what
+    stops a b13494 build from passing there.
+    """
+
+    PROFILES = ("cuda-0-40-25", "mlx-cuda-0-40-25")
+    PREDECESSOR = {"cuda-0-40-25": "cuda-0-40-21", "mlx-cuda-0-40-25": "mlx-cuda-0-40-21"}
+    ADMIT = (
+        "0.40.25-dynres-0-gabcdef0",    # a v0.40.25-dynres tag
+        "0.40.25-dynres-3-g1234567",    # main past it
+        "0.40.25-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.21-dynres-10-ge7ba325",       # the fold's interim build: cuda-0-40-21 claims it
+        "0.40.21-dynres-7-g4d6951b",        # production on main past v0.40.21-dynres
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.25 with the 5 cut off
+        "0.40.25-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.23-dynres-0-gabcdef0",        # an upstream release no fold of ours took: measure first
+        "0.40.26-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PROFILES:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_pair_shares_one_pattern(self):
+        pats = {pid: self.exp["profiles"][pid]["version_pattern"] for pid in self.PROFILES}
+        self.assertEqual(len(set(pats.values())), 1, f"the 0.40.25 CUDA pair drifted: {pats}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for platform, p25, p21 in (("cuda", "cuda-0-40-25", "cuda-0-40-21"),
+                                   ("mlx-cuda", "mlx-cuda-0-40-25", "mlx-cuda-0-40-21")):
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.25-dynres-0-gabcdef0")[0], p25)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-7-g4d6951b")[0], p21)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-10-ge7ba325")[0], p21)
+
+    def test_the_payload_pins(self):
+        self.assertEqual(self.exp["profiles"]["cuda-0-40-25"]["llama_cpp_build"], "22089e2be")
+        for pid in self.PROFILES:
+            self.assertEqual(self.exp["profiles"][pid]["mlx_build"], "30cf178bb981dfe50d6a24ac9def412f16c1bce2")
+
+    def test_the_poison_probe_has_its_own_entry(self):
+        """A CUDA profile without one skips the qwen2.5vl probe: every CUDA canary from v0.40.2 to v0.40.19 did."""
+        self.assertIn("cuda-0-40-25", self.exp["poison"])
+
+    def test_ladders_equal_the_previous_payloads(self):
+        """Measured, and byte-identical to the predecessors': a split is a finding, not a typo to align."""
+        for pid in self.PROFILES:
+            new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
+            self.assertEqual(sorted(new), sorted(old), pid)
+            for arch in new:
+                self.assertEqual(new[arch]["ladder"], old[arch]["ladder"], f"{pid} {arch}")
+                self.assertEqual(new[arch]["measured_on"], "2026-12-20", f"{pid} {arch}")
+
+    def test_qwen35_sets_both_bounds_by_flag(self):
+        """b13494 caps a Qwen-VL image at 2116 tokens unless --image-max-tokens is passed, so the fork passes both
+        bounds and the load log marks both custom. A ["min"] row here fails payload_proof on a correct build."""
+        self.assertEqual(self.exp["expect"]["cuda-0-40-21"]["qwen35"].get("custom_bounds"), ["min"])
+        self.assertNotIn("custom_bounds", self.exp["expect"]["cuda-0-40-25"]["qwen35"])
+
+
 class TestMetalProfilesForTheV0421Fold(unittest.TestCase):
     """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.21 fold (#523, the Metal leg #525): MLX 54a70511 ->
     6a4891e5 and llama.cpp b12177 -> b12973, so the v0.40.21-dynres lineage gets mlx-metal-0-40-21 and metal-0-40-21,

@@ -30,9 +30,11 @@ func randomExpertBank(random *rand.Rand, experts, outputs, width int) *expertPro
 		blocks[i] = uint8(56 + random.IntN(16))
 	}
 	globals := make([]float32, experts)
-	// Global scales that make the expert outputs O(1) for unit-variance rows.
+	// Global scales that make the expert outputs O(1) for unit-variance rows,
+	// in the stored form: the checkpoint's multiplier, which upstream keeps
+	// multiplied by Nvfp4MaxProduct (ADR 0039).
 	for i := range globals {
-		globals[i] = float32(8 + 8*random.Float64())
+		globals[i] = float32(8+8*random.Float64()) / mlx.Nvfp4MaxProduct
 	}
 	return &expertProjection{
 		Weight:      mlx.FromValues(words, experts, outputs, width/8),
