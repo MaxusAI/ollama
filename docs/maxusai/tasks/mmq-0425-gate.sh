@@ -56,6 +56,13 @@ if [ ! -d "$T" ]; then
 fi
 OUT=$WORK/gate-sm$SM
 echo "### GATE-0425 sm_$SM start $(date '+%F %T') tree $(git -C "$T" log -1 --format=%h) on $(git -C "$T" log -1 --format=%h HEAD^) fold $(git -C "$REPO" rev-parse --short "$PR_REF") load $(cut -d' ' -f1-3 /proc/loadavg)"
+if [ "${BUILD_ONLY:-0}" = 1 ]; then   # the four binaries, no GPU run: MODES=" " is set but names no mode
+  for kv in "debug:pr462 pr462jb pr462ids0" "stock:pr462"; do
+    BUILD_KINDS=${kv%%:*} VARIANTS=${kv#*:} CASES="$CASES" MODES=" " CUDA_ARCH=$SM GPU=$GPU JOBS=${JOBS:-6} \
+      BUILD_DIR=build-0425-sm$SM "$HERE/mmq-rules-gpu-0425.sh" "$T" "$OUT" || { echo "### GATE-0425 sm_$SM build FAILED"; exit 1; }
+  done
+  echo "### GATE-0425 sm_$SM BUILT $(date '+%F %T'): $(ls "$OUT/bin" | tr '\n' ' ')"; exit 0
+fi
 BUILD_KINDS=debug VARIANTS="pr462 pr462jb pr462ids0" CASES="$CASES" MODES="guard_src1 guard_ids_dst" REPS=3 \
   CUDA_ARCH=$SM GPU=$GPU MIN_FREE_MIB=$MIN JOBS=${JOBS:-6} BUILD_DIR=build-0425-sm$SM \
   "$HERE/mmq-rules-gpu-0425.sh" "$T" "$OUT" || { echo "### GATE-0425 sm_$SM FAILED (guarded pass)"; exit 1; }
