@@ -20,7 +20,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
 | 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has not run yet; its drivers are in (`tasks/mmq-0425-gate.sh`) |
 | 4, image | **built** 2026-12-20 18:56 in 3 h 27 min: `maxusai/ollama:sync-0.40.25-fold` from `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325`, llama-server `22089e2be`, libmlx `0.32.5-108-g30cf178`. Served code has not changed since |
-| MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). Three new upstream tests are unclassified; controls are queued (below) |
+| MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). **The fork fails no MLX test that upstream's own v0.40.25 tree passes** on the same payload and GPU (below) |
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2: a decision for the maintainer** (below) |
@@ -143,6 +143,27 @@ carry the same added and removed lines as before.
 - **005 may be near retirement.** Upstream's `limit_long_edge` (15f00d216) also keeps a pinned budget under its
   ceiling, but by cutting only the long edge. 005 floors both edges, which keeps the aspect ratio closer. Dropping it
   would change pinned grids, so that needs its own ladder.
+
+## MLX tests on CUDA: every red classified (2026-12-20)
+
+`tasks/mlxtest-0425.sh` on the image's payload, sm_120a: the twelve tests the fold ported or wrote pass, none skipped;
+45 top-level tests fail. The controls (`ctl-0425.sh`, host tooling) ran the 45 by name, with `/tmp` on the task's disk,
+on the fork tree and on upstream's v0.40.25 tree (`8a71c43b4`) against the same payload: on the 2080 Ti (sm_75, no TF32,
+no native bf16 math), and on sm_120a, upstream's tree as is and the fork's with `MLX_ENABLE_TF32=0`.
+
+| class | tests | how it is known |
+|---|---|---|
+| test environment | about 36 KV disk-cache tests (new in v0.40.22) | "insufficient KV disk budget or free-space reserve" under a `/tmp` on the root disk; they pass with `/tmp` elsewhere. The driver now mounts one (`da95fef35`) |
+| TF32 | `TestBatchMatchesIndividualDecisions` | passes on sm_75 and on sm_120a with TF32 off |
+| bf16 multiply-add contraction | `TestConvolutionOracle`, `TestConvolutionCompiledMatchesEager`, `TestDraftCompiledStepsMatchEager` | pass on sm_75, fail on sm_120a with TF32 off; as at v0.40.21 |
+| known CUDA kernel bug | `TestMamba2ScanSoftplusExtremes` | ollama/ollama#20213, still open |
+| upstream's own, on CUDA | `TestGatedDeltaCollectiveReplayModelRollback` (qwen3_5), `TestGatedDeltaReplaySingleRowMatchesMasked` (nn), `TestDraftBatchIndependentContexts` (inkling2) | new in v0.40.22-25; fail on sm_75 and sm_120a, identically on upstream's tree. Not TF32 or contraction, so not the numerics classes above. The qwen3_5 one reads NaN on both sides of a bit-equality check; it passes on Metal. Candidates for an upstream issue |
+| upstream timing | `TestCheckpointGenerationSchedulerRestart`, `TestCheckpointIdleSchedulerWrites` | fail on both trees. The first has a 10 s deadline: one in-suite run on sm_75 split 10.01 s (fork) against 9.85 s (upstream), and run alone it fails 5 of 5 on each tree (77-85 s) |
+
+- The two v0.40.21 reds that are gone (`TestEncoderBlocksMatchWhole`, `TestMolmoGroundedChunkedPrefill`) pass; upstream's
+  #20338 turned TF32 off in the lfm3audio tests.
+- None of the upstream failures is on a path production serves today: since 2026-12-17 production has loaded only
+  llama.cpp models.
 
 ## Gate 6: gemma4, fold against production (CUDA, 2026-12-20)
 
