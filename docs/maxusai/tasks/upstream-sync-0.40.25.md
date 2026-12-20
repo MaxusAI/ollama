@@ -18,7 +18,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 |---|---|
 | 1, the merge | **done**: `7462d4d31`. 20 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` with Go 1.26.12 (86 packages ok). The MLX tests skip there, without libmlx; `mlxtest-0425.sh` runs them on the image's CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
-| 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has not run yet |
+| 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has not run yet; its drivers are in (`tasks/mmq-0425-gate.sh`) |
 | 4, image | building: `tasks/build-0425.sh` at `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325` |
 | MLX tests, 5 and 6 | not run; drivers `mlxtest-0425.sh`, `canary-0425.sh` and `gate6-0425.sh` are in |
 | gfx1151, Metal | not run. What each must check is below |
@@ -116,6 +116,10 @@ carry the same added and removed lines as before.
 - **903:** its helper and `mmq_get_nbytes_shared()` are in `mmq-config.cuh` now. b13494 includes the AMD config tables
   only in a HIP build, so the guard names them only there: a CUDA build checks four tables, a HIP build all ten. The
   first run of the compile gate failed on exactly that.
+- **903's guard-page gate needed two changes before it could run.** `mmq.cu` no longer includes `mmq.cuh`, which the
+  debug rewrite anchored on, and ef5421c58 split `test-backend-ops.cpp` by operation, so the gate's own cases go into
+  `gemm.cpp` (`tasks/mmq-tests-0425.patch`, the same lines). Checked without a GPU: all three variants compile in their
+  debug form, and each of the 20 case filters selects at least one test. `fu_id17b` selects four now, two before.
 - **002:** one line more. It calls `set_default_max_tokens(3328)`, so the warmup reserves the largest image, as
   489b7443e expects of every projector.
 - **005 may be near retirement.** Upstream's `limit_long_edge` (15f00d216) also keeps a pinned budget under its
