@@ -25,7 +25,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): llama.cpp 87fc32a54 moves the expert router to another kernel for the 4-token batch that ends each prompt. The maintainer accepted the change |
 | Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
-| gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits; the code change is open |
+| gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits, and the fork passes it again (below) |
 
 ## Native inputs
 
@@ -74,7 +74,7 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
 | served models | ceiling until now | b13494's default | now passed |
 |---|---|---|---|
 | qwen2.5vl, qwen3.5, qwen3.6, qwen3.8 (GGUF) | 4096 | 2116 | 4096, with the 1024 floor as before |
-| qwen3-vl (`qwen3vl`, `qwen3vlmoe`) | the file's `vision.longest_edge`; 16384 when the key is missing | 2116 | 4096, with the 1024 floor. **Halves a 4K image and reads it worse; 16384 is recommended, below** |
+| qwen3-vl (`qwen3vl`, `qwen3vlmoe`) | the file's `vision.longest_edge`; 16384 when the key is missing | 2116 | 16384, with the 1024 floor (`qwen3VLImageMaxTokens`). 4096 halved a 4K image and read it worse, below |
 | qwen4 | 4096 | 2116 | 4096 |
 | muse-glimmer (GGUF) | 4096 | 1024 | 4096 |
 | nemotron-3.5 super and bolt | 3328, from their metadata | 2116 | 256 to 3328, as nemotron3 |
@@ -83,7 +83,7 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
 - No served Qwen GGUF declares a maximum of its own (read from production's `/api/show`), so the flag overrides nothing
   for them. qwen3-vl is the exception: our compat handler copies `vision.longest_edge` into the projector's maximum, and
   uses 16777216 pixels when the key is missing.
-- **Open decision: qwen3-vl's cap.** The gfx1151 host measured a 3840×2160 image on qwen3-vl:30b at 8160 tokens on
+- **qwen3-vl's cap: decided, 16384.** The gfx1151 host measured a 3840×2160 image on qwen3-vl:30b at 8160 tokens on
   production and 4080 on the fold. Upstream Ollama v0.40.25 passes only the floor, so it serves 2116. Production on the
   CUDA host has not loaded qwen3-vl since 2026-12-17, and its store holds only the 2b and 4b thinking models. The
   proposal on the PR:
@@ -92,8 +92,13 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
   - if not, keep 4096.
   - **Measured on gfx1151, 2026-12-21: the first case holds.** On 4K pages of 8 to 16 px text, 16384 reads 124 of 180
     codes and 4096 reads 76. The load takes 24.8 GiB against 22.8 (details in the gfx1151 section). The maintainer has
-    said that 4096 need not stay. The code change is still to be made.
-  - Either way, `visionServerArgs`' comment ("served at up to 4096") is wrong for them and gets corrected.
+    said that 4096 need not stay.
+  - **The change:** `qwenVLImageMaxTokensFor` gives qwen3vl and qwen3vlmoe 16384 and the rest of the family 4096.
+    `visionServerArgs`, `MaxImageTokens` and `ImageTokensForSize` all read it, and the comment that said the family was
+    served at up to 4096 now names both ceilings. The value is a constant, not read from each file: 16384 is what
+    compat injects when the key is missing, Qwen3-VL's own default, and what the served qwen3-vl file declares.
+    Reading the key would need the file's metadata in all three callers. A file that declares a lower maximum would now
+    be served at 16384.
 - The nemotron-3.5 models use the `nemotron_omni` projector, which sizes images as nemotron3's does. `VisionBudgetArch`
   now maps it too, so their images are also counted at their real size when a chat is cut to fit the context.
 - **The preflight profiles change with it.** A profile lists the bounds an arch sets by flag (`custom_bounds`), and an
