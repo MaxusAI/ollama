@@ -23,7 +23,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). **The fork fails no MLX test that upstream's own v0.40.25 tree passes** on the same payload and GPU (below) |
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
-| 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2: a decision for the maintainer** (below) |
+| 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): the fold computes the expert router in full float where production used TF32. Accepting it is the maintainer's call |
 | Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
 | gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits; the code change is open |
 
@@ -196,24 +196,25 @@ production's env, one greedy run per cell:
     changes.
   - History, fold against production: b11081 1 vs 6 on sm_120, b11669 1 vs 2, b11963 3 vs 3, b12177 2 vs 3, b12734
     2 vs 3, b12973 2 vs 2, **b13494 3 vs 2**.
-- **The cause is not found.** The image's `llama-server-cuda_v13` stage was rebuilt with the image's builder, arguments
-  and cache, once as is and once per probe, each probe a temporary compat patch that was never committed. Then one
-  think-off 26b-a4b cell per library, mounted over the fold image's, as in gate 6 (`preflight-runs/attr-0425-files`):
+- **The cause: the fold computes gemma4's expert router more precisely.** A bisect of b12973..b13494 (9 steps, each
+  output equal to one of the two pins', no third variant) names 87fc32a54, "CUDA: use MMVF for F32 matrices of few rows
+  at small batch sizes" (#34348).
+  - The router (`blk.N.ffn_gate_inp.weight`) is the only F32 matrix in 26b-a4b's first block: 128 experts by 2,816. At
+    decode it used to go to the MMF kernel, which computes F32 with TF32 tensor cores (`mma.sync ... tf32.tf32.f32`):
+    inputs rounded to an 11-bit significand. The commit sends it to MMVF, in full 32-bit float.
+  - 31b's first block has no F32 matrix, which is why that model did not move.
+  - So production, not the fold, was approximating the routing. The loop count moved with the greedy path, not with a
+    fault. Reverting the commit would restore the less precise router.
+  - The commit is limited to NVIDIA GPUs, so gfx1151 and Metal are not affected by it. On CUDA it applies to any
+    mixture-of-experts model whose F32 router is at least 1,024 wide, at batches of up to 8 tokens.
+- **How it was found.** Rebuilding the image's `llama-server-cuda_v13` stage and running a gate 6 cell per candidate
+  showed the cell is deterministic, and ruled out three suspects read from the diff (622b72154, 4e3b93a46, 8142a9c76).
+  Turning fusion off left the builds apart (`preflight-runs/attr-0425-files`). Then the fork's own llama-server was
+  built natively for sm_120 at each bisect commit, with all eight patches in the cut that applies. It ran with ollama's
+  flags, and answered the `bbox_contract_real_1img` prompt with its image and a 2,709-token text prompt. Both pins
+  repeated their own output on both requests and differed from each other
+  (`preflight-runs/fold0425-drivers/bisect`).
 
-  | run | the fold's 28 response files | production's |
-  |---|---|---|
-  | control: the stage rebuilt as is (same hash as the image's library) | 28 identical | 7 |
-  | 622b72154 reverted (MoE MMQ tiles widened on Blackwell) | 28 | 7 |
-  | 4e3b93a46's three result-row bounds restored (the fix of a store past the expert rows in one-token mat-vec) | 28 | 7 |
-  | 8142a9c76 reverted (gate and up weight reads split in small-k mat-vec) | 28 | 7 |
-  | both images with `GGML_CUDA_DISABLE_FUSION=1`: fold against production | 5 | |
-
-  - The control shows the cell is deterministic across loads, so a byte comparison can attribute.
-  - 622b72154 was my first suspect, from reading the diff. It only applies when an expert sees 2 to 16 tokens, which
-    neither greedy decode (1) nor a 2048-token prefill reaches.
-  - Turning fusion off moves both images' answers (4 of 28 files unchanged on each) and leaves them different from each
-    other, so the change is not confined to fused kernels.
-  - Finding the commit takes a bisect of b12973..b13494 (about 520 commits, 9 steps of a rebuild and one cell each).
 - One greedy path per cell: the build's behaviour, not a rate.
 
 All 412 files of the run are in `preflight-runs/gate6-0425-files`.
