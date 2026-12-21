@@ -25,7 +25,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passes 304 tests, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2: a decision for the maintainer** (below) |
 | Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
-| gfx1151 | **early check passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory and speed; one behaviour change, qwen3-vl's image cap (below), is an open decision. Gate 6 running |
+| gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits; the code change is open |
 
 ## Native inputs
 
@@ -74,7 +74,7 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
 | served models | ceiling until now | b13494's default | now passed |
 |---|---|---|---|
 | qwen2.5vl, qwen3.5, qwen3.6, qwen3.8 (GGUF) | 4096 | 2116 | 4096, with the 1024 floor as before |
-| qwen3-vl (`qwen3vl`, `qwen3vlmoe`) | the file's `vision.longest_edge`; 16384 when the key is missing | 2116 | 4096, with the 1024 floor. **Halves a 4K image: an open decision, below** |
+| qwen3-vl (`qwen3vl`, `qwen3vlmoe`) | the file's `vision.longest_edge`; 16384 when the key is missing | 2116 | 4096, with the 1024 floor. **Halves a 4K image and reads it worse; 16384 is recommended, below** |
 | qwen4 | 4096 | 2116 | 4096 |
 | muse-glimmer (GGUF) | 4096 | 1024 | 4096 |
 | nemotron-3.5 super and bolt | 3328, from their metadata | 2116 | 256 to 3328, as nemotron3 |
@@ -90,6 +90,9 @@ gemma4's and nemotron3's budgets. The others would have shrunk without a warning
   - if a reading test on 4K pages shows the higher cap reads better, and its load memory fits, pass the file's own
     ceiling for those two architectures, and make `ImageTokensForSize` and `MaxImageTokens` use the same value;
   - if not, keep 4096.
+  - **Measured on gfx1151, 2026-12-21: the first case holds.** On 4K pages of 8 to 16 px text, 16384 reads 124 of 180
+    codes and 4096 reads 76. The load takes 24.8 GiB against 22.8 (details in the gfx1151 section). The maintainer has
+    said that 4096 need not stay. The code change is still to be made.
   - Either way, `visionServerArgs`' comment ("served at up to 4096") is wrong for them and gets corrected.
 - The nemotron-3.5 models use the `nemotron_omni` projector, which sizes images as nemotron3's does. `VisionBudgetArch`
   now maps it too, so their images are also counted at their real size when a chat is cut to fit the context.
@@ -250,6 +253,144 @@ All 412 files of the run are in `preflight-runs/gate6-0425-files`.
   `randomExpertBank` drew global scales in upstream's ×2688 form, so every expert output came out 2688 times too large
   and three tests failed on cancellation; it now draws in the stored form (`76c863d81`).
 - **gfx1151:** 903 under hipcc, where the guard must name all ten tables.
+
+## gfx1151 (`amd-server`, 2026-12-20)
+
+**The setup.**
+- Image: `maxusai-ollama:0.40.21-dynres-13-g23af686-rocm7-gfx1151`, built with `Dockerfile.rocm` on
+  `rocm/dev-ubuntu-24.04:7.2.4-complete` at `23af6863f`. The later commits, up to `081ba66e1`, change only `docs/`
+  and one MLX test fixture.
+- llama-server: commit `22089e2be` (b13494).
+- A payload-only arm, `0.40.21-dynres-9-ge5c2f9c`: `main` with the fold's `llama/`, its `LLAMA_CPP_VERSION` and its
+  Qwen image maximum, and none of the other Go changes. It is a local commit, not pushed. Its native libraries are
+  byte-identical to the fold image's, so gate 6 separates the Go merge from the payload.
+- The canary ran in production's environment: f16 KV, flash attention on, two-pass, and two slots
+  (`OLLAMA_NUM_PARALLEL=2`). It served a hard-linked clone of production's store.
+- "Production" below is v0.40.21 (`0.40.21-dynres-0-g3f465c2`, b12973).
+
+**The results.**
+- **Gate 3, 903 under hipcc at b13494.**
+  - With all eight patches applied, `mmq.cu` compiles with no errors.
+  - The padding mutation, now in `mmq-config.cuh`, fails on the guard's `static_assert` in all ten tables, with no
+    syntax errors.
+  - Restored, it compiles.
+- **Gate 4.** 17 of the 51 native libraries differ from production's. 801's marker is in `libmtmd`.
+- **Gate 5, `rocm7-0-40-25`.**
+  - All 24 ladder values and the three prefixes are identical to `rocm7-0-40-21`'s.
+  - The first preflight gave PASS=26 SKIP=5 FAIL=1. It cloned qwen35's old `custom_bounds = ["min"]` row, and
+    `payload_proof` found no load that matched, because the fold sets both bounds by flag.
+  - With that line removed, preflight `--quality` passes with PASS=27 SKIP=5
+    (`runs/preflight-rocm7-0425-canary-g23af686.json`). Check by check it differs from v0.40.21's run only in the
+    version, the pin, the image name and qwen35's bounds. `think_format` uses the same token counts.
+  - 801 works when its variable is set and logs nothing when it is unset.
+
+**Memory: the reservation moves to the load.** One cold load per model, then one 3840×2160 image. Runner VRAM in GiB,
+production → fold:
+
+| model | at load | after the image |
+|---|---|---|
+| qwen2.5vl:7b | 8.18 → 9.01 | 9.59 → 9.67 |
+| muse-glimmer:30b | 21.15 → 21.82 | 23.16 → 22.75 |
+| gemma4:26b | 19.62 → 20.15 | 20.43 → 20.47 |
+| gemma4:31b | 26.83 → 27.33 | 27.96 → 27.97 |
+| glm-ocr | 4.72 → 5.15 | 5.56 → 5.56 |
+| qwen3-vl:30b | 22.42 → 22.76 | 23.99 → 23.09 (half the image tokens, see below) |
+| qwen3.6:35b | 23.17 → 23.40 | 23.82 → 23.82 |
+| qwen3.8:27b | 18.69 → 18.90 | 19.68 → 19.67 |
+| nemotron3:33b | 25.67 → 25.66 | 25.96 → 25.96 |
+| qwen4:35b-a3b | 23.30 → 23.23 | 24.12 → 23.71 |
+
+- After the first large image, no model uses more than 0.08 GiB extra.
+- Peak host memory during a load changes by −0.03 to +0.10 GiB.
+
+**Speed: no regression.** Five models (qwen3.8, qwen3.6, gemma4:26b, gemma4:31b, nemotron3), four cases (8k text, 32k
+text, image, generation), three alternating runs per image, medians: −2.1% to +3.6%. The low end is qwen3.8's image
+case, 300.1 → 293.9 tok/s.
+
+**qwen3-vl's image cap.**
+- `handle_qwen3vl_clip` (`llama/compat/llama-ollama-compat.cpp`) copies the model file's `vision.longest_edge` into
+  `clip.vision.image_max_pixels`, and uses 16777216 when the key is missing. So Ollama-library `qwen3vl` and
+  `qwen3vlmoe` files were served at up to 16384 tokens an image, not 4096.
+- The fold's `--image-max-tokens 4096` overrides that. A 3840×2160 image on `qwen3-vl:30b-a3b-thinking` goes from 8160
+  tokens to 4080. Images up to 4.19 Mpx do not change.
+- The Go side (`MaxImageTokens`, `ImageTokensForSize`) already counted 4096, so it undercounted these images before.
+- **What 16384 costs and gives**, on `qwen3-vl:30b-a3b-thinking`, one slot. The third arm is the fold's image with
+  `--image-max-tokens` rewritten to 16384 by a wrapper:
+
+  | arm | tokens, 3840×2160 | VRAM at load | after the images | prompt time, 4K page |
+  |---|---|---|---|---|
+  | v0.40.21 (the file's 16384) | 8160 | 22.46 GiB | 24.04 GiB | 22 s |
+  | the fold (4096) | 4080 | 22.80 GiB | 23.16 GiB | 7.7 s |
+  | the fold with 16384 | 8160 | 24.83 GiB | 25.41 GiB | 22 s |
+
+  - At 16384 the fold matches v0.40.21 on every page: the same token counts, answer lengths and scores.
+  - On 2048×1536 pages, which are under both caps, all three arms match.
+  - Codes of 14 to 40 px on 4K pages: 56 of 60 at 16384, 53 of 60 at 4096, over the two pages that finished. The third
+    page ran to the token limit in every arm.
+  - **Smaller text separates them.** Six 4K pages of 30 random codes each, greedy, codes read exactly:
+
+    | text height | 4096 | 16384 |
+    |---|---|---|
+    | 8 px | 0 of 36 | 6 of 36 |
+    | 10 px | 6 of 36 | 23 of 36 |
+    | 12 px | 17 of 36 | 29 of 36 |
+    | 14 px | 26 of 36 | 35 of 36 |
+    | 16 px | 27 of 36 | 31 of 36 |
+    | all | 76 of 180 | 124 of 180 |
+
+    16384 reads more on each of the six pages.
+  - So both conditions of the rule above hold: the higher cap reads 4K pages better, and its load memory fits. The
+    cost against 4096 is 2.0 GiB at load and about 14 s of prompt time per 4K page. Production pays that prompt time
+    already; against production, the load rises by 2.4 GiB and the use after a large image by 1.4 GiB.
+  - These are synthetic pages on one model, with one slot. The 2b to 8b, 32b and 235b files were not measured.
+
+**Gate 6.**
+- **Think-off: nothing moves, on any of the four gate models.** The fold image, the payload-only arm and v0.40.21
+  return byte-identical responses: 28 of 28 tests per model, in all three comparisons, so 0 scored cells differ. Neither
+  the Go merge nor b12973 → b13494 changes a think-off answer.
+
+  | model | cells compared | Go merge alone | payload alone | whole fold |
+  |---|---|---|---|---|
+  | nemotron3:33b | 1011 | 0 | 0 | 0 |
+  | gemma4:26b | 1007 | 0 | 0 | 0 |
+  | gemma4:31b | 1013 | 0 | 0 | 0 |
+  | qwen3.8:27b | 1004 | 0 | 0 | 0 |
+
+  The server logs name the build behind each arm: `g23af686` and `ge5c2f9c`, alternating. The v0.40.21 arm is that
+  fold's own gate 6 run (2026-12-05).
+- **Think-on: the loop gate passes, and no model leans.** The fold's cells (`r0425on_`) are compared with v0.40.21's
+  (`r0421on_`), in the same protocol as that fold.
+
+  | model | sampling | cells that differ | quality: fold : v0.40.21 : neutral | ladder |
+  |---|---|---|---|---|
+  | nemotron3 | sampled (no card) | 229 of 1016 | 40 : 34 : 38 | 6 tests capped at 16384; all finish at 32768 |
+  | gemma4:26b-a4b | greedy (card) | 0 of 1008 | 0 : 0 : 0 | 3 tests capped at 16384; all finish at 32768 |
+  | gemma4:31b | greedy (card) | 27 of 1013 | 4 : 0 : 0 | all finish at 16384 |
+  | qwen3.8 | sampled (no card) | 127 of 1006 | 23 : 18 : 14 | all finish at 16384 |
+
+  - All 27 cases end in `stop` on every model. No test needs the third rung.
+  - gemma4:26b returns v0.40.21's 28 responses byte for byte, thinking included.
+  - gemma4:31b changes 9 of 28 responses. At least part of that is the run's state, not the build: `finetext` and its
+    repeat, `finetext_probe`, gave two different answers within one run on both builds, and they are the same two
+    answers, swapped. Its four quality moves are all in `bbox_contract_adv_real` (IoU 0.033 → 0.122), which it fails on
+    both.
+  - nemotron3's 40 : 34 lies inside its fold-to-fold spread (18 : 56 to 46 : 21 at v0.40.5 to v0.40.21).
+  - **qwen3.8 missed one case.** `bbox_contract_positional_1img` went from 6 of 6 hits to 0 of 6. The answer names all
+    six objects in the right layout, but scales every box by about 0.43 in x and 0.74 in y: a slip in the coordinate
+    arithmetic, not in what it saw. The 15 earlier think-on runs on this host all scored 6 of 6. Over its other 19 box
+    tests the mean declared IoU is 0.964; over all 20 it was 0.951 to 0.964 in those runs.
+    Twenty more draws of that case on the fold image, with the gate's settings, all scored 6 of 6 (declared IoU 0.90
+    to 0.98, mean 0.96). So it is a rare slip of a sampled model: 1 in 21 here, 0 in 15 before.
+
+**Qwen4 (`qwen4:35b-a3b-q4_K_M`) on the fold image.** MTP drafting is on, there is no `GGML_ASSERT`, and all four
+requests end in `stop`. One large scene image:
+
+| request | prompt tokens | generation | result |
+|---|---|---|---|
+| describe, think off | 2072 | 58.5 tok/s | `stop` |
+| describe, think on | 2071 | 61.5 tok/s | `stop` |
+| ground 6 labels (JSON schema, norm-1000), think off | 2132 | 55.0 tok/s | 6 of 6, mean IoU 0.985 |
+| the same, think on | 2131 | 61.3 tok/s | 6 of 6, mean IoU 0.960 |
 
 ## Upstream state of what the fork carries (2026-12-20)
 
