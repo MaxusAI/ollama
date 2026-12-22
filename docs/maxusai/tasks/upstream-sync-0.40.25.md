@@ -24,7 +24,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passed 304 tests at that commit, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): llama.cpp 87fc32a54 moves the expert router to another kernel for the 4-token batch that ends each prompt. The maintainer accepted the change |
-| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. Gates to come |
+| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. **Preflight passes** on the carried build `0.40.21-dynres-18-g4c27407` (#541): `mlx-metal-0-40-25` PASS=26 SKIP=20, `metal-0-40-25` PASS=10 SKIP=22. Gate 6 to come |
 | gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits, and the fork passes it again (below) |
 
 ## Native inputs
@@ -270,8 +270,8 @@ build files would have stopped this tag.
 - **gemma4 loops:** the full think-on ladder on 26b-a4b and 31b, for the flash-attention commits.
 - **903:** the guard-page gate on sm_75 and sm_120a, for the MMQ commits.
 - **The build stamp claims the wrong profile.** The fold's builds stamp `0.40.21-dynres-N-g<sha>`, which `cuda-0-40-21`
-  claims with the old pins. The canary measures against a run-local copy (`tasks/exp-0425.py`) until `cuda-0-40-25`
-  exists.
+  claims with the old pins. The canary measured against a run-local copy (`tasks/exp-0425.py`). `cuda-0-40-25` is
+  committed since, but it admits only `0.40.25-dynres` stamps, so its first live run is the preflight of the tag.
 - **Metal:** `go test ./mlxrunner/model/qwen4_exp/ ./mlxrunner/model/qwen3_5/`, for the expert kernels. Upstream's
   `randomExpertBank` drew global scales in upstream's ×2688 form, so every expert output came out 2688 times too large
   and three tests failed on cancellation; it now draws in the stored form (`76c863d81`).

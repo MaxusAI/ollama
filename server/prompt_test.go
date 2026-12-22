@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/png"
 	"reflect"
@@ -1065,6 +1066,67 @@ func TestImageTokenCosts(t *testing.T) {
 // prompt — but validateMessages does not consult think, so a plain long
 // conversation ending in assistant turns hits it either way. Asserting both
 // pins that the fix is not think-dependent.
+// testBMP returns a width×height 24-bit BMP. It is written by hand on purpose:
+// importing golang.org/x/image/bmp here would register the decoder in the test
+// binary, and the tests below would then pass without prompt.go's import.
+func testBMP(width, height int) api.ImageData {
+	const headerLen = 14 + 40
+	stride := (width*3 + 3) &^ 3
+	b := make([]byte, headerLen+stride*height)
+	copy(b, "BM")
+	binary.LittleEndian.PutUint32(b[2:], uint32(len(b)))
+	binary.LittleEndian.PutUint32(b[10:], headerLen)
+	binary.LittleEndian.PutUint32(b[14:], 40)
+	binary.LittleEndian.PutUint32(b[18:], uint32(width))
+	binary.LittleEndian.PutUint32(b[22:], uint32(height))
+	binary.LittleEndian.PutUint16(b[26:], 1)
+	binary.LittleEndian.PutUint16(b[28:], 24)
+	return b
+}
+
+// A BMP costs what a PNG of the same size costs. llama.cpp decodes both, so
+// charging a BMP the worst case only drops history that fits.
+func TestImageTokenCostsBMP(t *testing.T) {
+	opts := &api.Options{Runner: api.Runner{NumCtx: 8192}}
+	for _, arch := range []string{"qwen3vl", "qwen3vlmoe", "qwen35", "gemma4", "nemotron_h_omni"} {
+		m := &Model{ProjectorPaths: []string{"vision"}, Config: model.ConfigV2{ModelFamily: arch}}
+		for _, size := range []image.Point{{64, 64}, {1920, 1080}} {
+			costs := imageTokenCosts(m, opts, []api.Message{
+				{Role: "user", Images: []api.ImageData{testPNG(t, size.X, size.Y)}},
+				{Role: "user", Images: []api.ImageData{testBMP(size.X, size.Y)}},
+			})
+			if costs[0] != costs[1] {
+				t.Errorf("%s %v: BMP costs %d, PNG costs %d", arch, size, costs[1], costs[0])
+			}
+		}
+	}
+}
+
+// A small BMP must not push the earlier turns out of an 8192-token context.
+// qwen3vl's worst case is 16386 tokens, more than the context, so charging it
+// drops every earlier message.
+func TestChatPromptKeepsHistoryWithSmallBMP(t *testing.T) {
+	tmpl, err := template.Parse("{{ range .Messages }}{{ .Role }}: {{ .Content }}\n{{ end }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Model{Template: tmpl, ProjectorPaths: []string{"vision"}, Config: model.ConfigV2{ModelFamily: "qwen3vl"}}
+	opts := api.Options{Runner: api.Runner{NumCtx: 8192}}
+	msgs := []api.Message{
+		{Role: "user", Content: "the word is walrus"},
+		{Role: "assistant", Content: "noted"},
+		{Role: "user", Content: "what is the word?", Images: []api.ImageData{testBMP(64, 64)}},
+	}
+
+	prompt, _, _, err := chatPrompt(t.Context(), m, promptTokenizer(&mockRunner{}), &opts, msgs, nil, &api.ThinkValue{Value: false}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "walrus") {
+		t.Errorf("history dropped: %q", prompt)
+	}
+}
+
 func TestChatPromptQwen38TruncationDropsUserQuery(t *testing.T) {
 	long := strings.Repeat("token ", 400)
 

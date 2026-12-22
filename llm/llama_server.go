@@ -1550,10 +1550,12 @@ const (
 	// into clip.vision.image_max_pixels and uses 16777216 when the key is
 	// missing; 16777216 px over a 32×32 px token is 16384 tokens. That is the
 	// default of Qwen3-VL's own preprocessor, and the value the served
-	// qwen3-vl files declare, so a constant gives what the files ask for. They
-	// were served at it until b13494. At 4096, a 3840×2160 image fell from 8160
-	// tokens to 4080, and qwen3-vl:30b read 76 of 180 small codes on 4K pages
-	// against 124 at 16384 (tasks/upstream-sync-0.40.25.md, gfx1151).
+	// qwen3-vl files declare, so a constant gives what those files ask for. A
+	// file that declares a lower maximum is raised to it, because the flag
+	// overrides the file. The served files got 16384 until b13494. At 4096, a
+	// 3840×2160 image fell from 8160 tokens to 4080, and qwen3-vl:30b read 76
+	// of 180 small codes on 4K pages against 124 at 16384
+	// (tasks/upstream-sync-0.40.25.md, gfx1151).
 	qwen3VLImageMaxTokens = 16384
 
 	// llamaCppImageMaxTokens is the ceiling qwen4exp's, glmocr's and
