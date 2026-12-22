@@ -314,9 +314,10 @@ class TestPayloadProofCustomBounds(unittest.TestCase):
     """Which bounds carry '(custom value)' is per-arch, not universal.
 
     visionServerArgs passes both --image-min-tokens and --image-max-tokens for
-    gemma4 and nemotron_h_omni, but only the min for the qwen VL family, whose
-    max is llama.cpp's structural set_limit_image_tokens(8, 4096) ceiling. A
-    check that demands "(custom value)" on both fails a correct qwen build.
+    gemma4 and nemotron_h_omni. For the qwen VL family it passed only the min
+    until the v0.40.25 fold, and its max was llama.cpp's structural
+    set_limit_image_tokens(8, 4096) ceiling; QWEN is a row of those builds. A
+    check that demands "(custom value)" on both fails a correct one.
     """
 
     QWEN = {"image_min_pixels": 1048576, "image_max_pixels": 4194304,
@@ -2207,6 +2208,7 @@ class TestMetalProfilesForTheV0425Fold(unittest.TestCase):
 
     PROFILES = ("mlx-metal-0-40-25", "metal-0-40-25")
     PREDECESSOR = {"mlx-metal-0-40-25": "mlx-metal-0-40-21", "metal-0-40-25": "metal-0-40-21"}
+    MOVED = {("metal-0-40-25", "qwen35"): {"custom_bounds"}, ("metal-0-40-25", "muse-glimmer"): {"custom_bounds"}}
     ADMIT = (
         "0.40.25-dynres-0-gabcdef0",    # a v0.40.25-dynres tag
         "0.40.25-dynres-3-g1234567",    # main past it
@@ -2261,17 +2263,25 @@ class TestMetalProfilesForTheV0425Fold(unittest.TestCase):
         self.assertNotIn("mlx_carry", self.exp["profiles"]["metal-0-40-25"])
         self.assertNotIn("mlx_carry", self.exp["profiles"]["mlx-metal-0-40-21"])
 
-    def test_ladders_and_budgets_equal_the_previous_payloads(self):
-        """Re-measured on the carried fold build, and byte-identical to 0-40-21's: a split is a finding, not a typo."""
+    def test_every_row_equals_the_previous_payloads_but_the_moved_bounds(self):
+        """Whole rows, think_format and aspect_ladder included: a split is a finding, not a typo. Every ladder was
+        re-measured on the carried fold build. The GGUF rows' budgets and pixel limits were too, from the load log; the
+        MLX rows' are carried (budgets_observed = false). Only MOVED may differ; test_the_bounds_b13494_moved pins it."""
         for pid in self.PROFILES:
             new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
             self.assertEqual(sorted(new), sorted(old), pid)
-            self.assertEqual(self.exp["profiles"][pid]["arches"], self.exp["profiles"][self.PREDECESSOR[pid]]["arches"])
             for arch in new:
                 self.assertEqual(new[arch]["measured_on"], "2026-12-21", f"{pid} {arch}")
-                for k in ("model", "ladder", "budget_min_tokens", "budget_max_tokens", "image_min_pixels",
-                          "image_max_pixels", "scaling"):
-                    self.assertEqual(new[arch].get(k), old[arch].get(k), f"{pid} {arch} {k}")
+                differ = {k for k in new[arch].keys() | old[arch].keys() if new[arch].get(k) != old[arch].get(k)}
+                self.assertEqual(differ - {"measured_on"}, self.MOVED.get((pid, arch), set()), f"{pid} {arch}")
+
+    def test_the_profiles_differ_from_the_previous_only_in_their_pins(self):
+        """arches, patchset, expect_metal_tensor_api and the rest carry over. Losing expect_metal_tensor_api would turn
+        the three metal_tensor checks into skips, and the run would still pass."""
+        for pid, pins in (("mlx-metal-0-40-25", {"mlx_build", "mlx_carry"}), ("metal-0-40-25", set())):
+            new, old = self.exp["profiles"][pid], self.exp["profiles"][self.PREDECESSOR[pid]]
+            differ = {k for k in new.keys() | old.keys() if new.get(k) != old.get(k)}
+            self.assertEqual(differ, {"version_pattern", "llama_cpp_build", "notes"} | pins, pid)
 
     def test_the_bounds_b13494_moved(self):
         """Read from the stage's load log: b13494 lowers Qwen-VL's default cap to 2116 and muse-glimmer's to 1024, so
