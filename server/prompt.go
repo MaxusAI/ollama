@@ -10,12 +10,15 @@ import (
 	"slices"
 	"strings"
 
-	// Image formats imageTokenCost can size from the header; anything else
-	// (llama.cpp's stb decoder also accepts e.g. bmp/tga) falls back to the
-	// worst-case estimate.
+	// Image formats imageTokenCost can size from the header, along with webp,
+	// which routes.go imports. Anything else llama.cpp's stb decoder accepts
+	// (e.g. tga) falls back to the worst-case estimate: 16386 tokens for
+	// qwen3vl, which drops all history from a context smaller than that.
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+
+	_ "golang.org/x/image/bmp"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/llm"
