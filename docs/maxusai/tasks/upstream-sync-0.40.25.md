@@ -19,7 +19,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 1, the merge | **done**: `7462d4d31`. 20 conflicted files, resolved below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` with Go 1.26.12 (86 packages ok). The MLX tests skip there, without libmlx; `mlxtest-0425.sh` runs them on the image's CUDA payload |
 | 2, docs and paths | **clean**: `check_source_paths.py --changed-since origin/main` resolves every reference |
 | 3, the patch series | **re-cut and compiling**: all eight patches apply in order to a fresh b13494 (`22089e2be`) with plain `git apply` (below). The patched `libmtmd` and the compat sources compile. **903's compile gate passes** on sm_75 and sm_120a, its mutation firing in all four CUDA tables (`tasks/mmq-compile-0425.sh`). The guard-page gate has its own row |
-| 4, image | **built** 2026-12-20 18:56 in 3 h 27 min: `maxusai/ollama:sync-0.40.25-fold` from `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325`, llama-server `22089e2be`, libmlx `0.32.5-108-g30cf178`. What this image serves has changed once since: #543, Go only. #541 also edits build files that the CUDA stages copy (`cmake/local.cmake`, `cmake/mlx-carry.cmake`, `mlx/CMakeLists.txt`), but off Apple they resolve to the same empty patch list as before, so a rebuilt CUDA payload should come out the same. That is by reading the CMake and running it in script mode; no CUDA payload was built from the merged tree. The deploy therefore swaps the tag's Go binary onto this image. **That pairing is checked** (2026-12-22, `8a9891a67` on this image, stamp `0.40.21-dynres-32-g8a9891a`, all 5,316 payload files hash-identical): preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the canary's status, 0 `cudaMemcpy` errors, 0 OOMs. The CUDA profiles have no qwen3-vl row, so #543 had its own probe: one 3840×2160 page on `qwen3-vl:4b-thinking` counts 4,082 image tokens on the image's own binary and 8,162 on the new one (2 are markers), reads 14 and 17 of its 18 codes (one page, one run), and takes 7.1 and 8.9 GiB after the load. With #542, #543 and #541 merged (`0008f2b06`), `go build`, `go vet`, `go test ./...` (86 packages) and `test_verdicts.py` (319 tests) pass |
+| 4, image | **built** 2026-12-20 18:56 in 3 h 27 min: `maxusai/ollama:sync-0.40.25-fold` from `e7ba32554`, stamp `0.40.21-dynres-10-ge7ba325`, llama-server `22089e2be`, libmlx `0.32.5-108-g30cf178`. What this image serves has changed twice since, in Go only: #543 and #545. #541 also edits build files that the CUDA stages copy (`cmake/local.cmake`, `cmake/mlx-carry.cmake`, `mlx/CMakeLists.txt`), but off Apple they resolve to the same empty patch list as before, so a rebuilt CUDA payload should come out the same. That is by reading the CMake and running it in script mode; no CUDA payload was built from the merged tree. The deploy therefore swaps the tag's Go binary onto this image. **That pairing is checked** (2026-12-22, `8a9891a67` on this image, stamp `0.40.21-dynres-32-g8a9891a`, all 5,316 payload files hash-identical): preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the canary's status, 0 `cudaMemcpy` errors, 0 OOMs. The CUDA profiles have no qwen3-vl row, so #543 had its own probe: one 3840×2160 page on `qwen3-vl:4b-thinking` counts 4,082 image tokens on the image's own binary and 8,162 on the new one (2 are markers), reads 14 and 17 of its 18 codes (one page, one run), and takes 7.1 and 8.9 GiB after the load. **#545 has its own probe too** (below). With #542, #543 and #541 merged (`0008f2b06`), `go build`, `go vet`, `go test ./...` (86 packages) and `test_verdicts.py` (319 tests) pass |
 | MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). **The fork fails no MLX test that upstream's own v0.40.25 tree passes** on the same payload and GPU (below) |
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passed 304 tests at that commit, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
@@ -248,6 +248,24 @@ All 412 files of the run are in `preflight-runs/gate6-0425-files`.
   0014), so it cannot resume inside a bidirectional image block.
 - Upstream's own tests of the cache fail when their temporary directory is on that disk, and pass elsewhere.
 
+**BMP images (#545), on CUDA, 2026-12-22.** The branch before #545 (`8a9891a67`) beside the merged tree, same images, one
+run each. In the history test, turn 1 gives a word, and turn 3 sends an image and asks for the word at `num_ctx` 8192.
+
+| model | image | before #545 | with #545 |
+|---|---|---|---|
+| `qwen3-vl:4b-thinking` | 64×64 PNG | word kept, 1,080 tokens | the same |
+| `qwen3-vl:4b-thinking` | the same as a 24-bit BMP | **word lost**, 1,058 tokens | word kept, 1,080 tokens |
+| `qwen3-vl:4b-thinking` | the same as a 16-bit or an OS/2 BMP | word lost | **still lost** |
+| `qwen3.5:0.8b-mlx` | 24-bit BMP | refused, `unknown format` | word kept, and the PNG's token count |
+| `gemma4:12b-nvfp4` (MLX) | 24-bit BMP | not run | the PNG's answer and token count |
+
+- **Which BMPs are fixed:** 1- to 8-bit palette, 24-bit and 32-bit. Go's decoder refuses 16-bit, RLE and OS/2 files, and
+  32-bit files with colour masks behind a 40-byte header, so those still cost the worst case.
+- **Sizes agree:** a BMP and a PNG header cost the same in 120,000 comparisons over 15 arches, and 60,324 malformed BMP
+  headers never cost more than the worst case.
+- **Left open:** an empty 0×0 BMP is refused by llama.cpp and by qwen3.5, but `gemma4` on MLX answers it as if it had seen
+  an image. PNG cannot say 0×0, so this is new with BMP. Nothing crashes.
+
 **The swap for CUDA: `tasks/swap-v0425.sh`.** `swap-v0421.sh` refuses any changed file outside `docs/` and Go, so #541's
 build files would have stopped this tag.
 - **Allowed by exact name:** three READMEs and the Metal patch, which only an Apple build reads.
@@ -271,7 +289,8 @@ build files would have stopped this tag.
 - **903:** the guard-page gate on sm_75 and sm_120a, for the MMQ commits.
 - **The build stamp claims the wrong profile.** The fold's builds stamp `0.40.21-dynres-N-g<sha>`, which `cuda-0-40-21`
   claims with the old pins. The canary measured against a run-local copy (`tasks/exp-0425.py`). `cuda-0-40-25` is
-  committed since, but it admits only `0.40.25-dynres` stamps, so its first live run is the preflight of the tag.
+  committed since, but it admits only `0.40.25-dynres` stamps. Its rows ran live on 2026-12-22 against a copy that also
+  admits the interim stamp; the committed profile's own first run is the preflight of the tag.
 - **Metal:** `go test ./mlxrunner/model/qwen4_exp/ ./mlxrunner/model/qwen3_5/`, for the expert kernels. Upstream's
   `randomExpertBank` drew global scales in upstream's ×2688 form, so every expert output came out 2688 times too large
   and three tests failed on cancellation; it now draws in the stored form (`76c863d81`).

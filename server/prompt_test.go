@@ -1054,18 +1054,6 @@ func TestImageTokenCosts(t *testing.T) {
 	}
 }
 
-// TestChatPromptQwen38TruncationDropsUserQuery reproduces the failure where a
-// validating renderer rejects a truncation candidate and the whole request
-// dies. qwen3.8's validateMessages requires a user turn that is not purely a
-// tool response; truncation removes messages from the front, so a long enough
-// conversation reaches a window with no user query left.
-//
-// Covered with thinking both on and off. The fork's ADR 0004 pass two makes
-// this reachable in practice only when thinking is on — it re-renders with the
-// thinking appended as a trailing assistant message, on a strictly longer
-// prompt — but validateMessages does not consult think, so a plain long
-// conversation ending in assistant turns hits it either way. Asserting both
-// pins that the fix is not think-dependent.
 // testBMP returns a width×height 24-bit BMP. It is written by hand on purpose:
 // importing golang.org/x/image/bmp here would register the decoder in the test
 // binary, and the tests below would then pass without prompt.go's import.
@@ -1127,6 +1115,18 @@ func TestChatPromptKeepsHistoryWithSmallBMP(t *testing.T) {
 	}
 }
 
+// TestChatPromptQwen38TruncationDropsUserQuery reproduces the failure where a
+// validating renderer rejects a truncation candidate and the whole request
+// dies. qwen3.8's validateMessages requires a user turn that is not purely a
+// tool response; truncation removes messages from the front, so a long enough
+// conversation reaches a window with no user query left.
+//
+// Covered with thinking both on and off. The fork's ADR 0004 pass two makes
+// this reachable in practice only when thinking is on — it re-renders with the
+// thinking appended as a trailing assistant message, on a strictly longer
+// prompt — but validateMessages does not consult think, so a plain long
+// conversation ending in assistant turns hits it either way. Asserting both
+// pins that the fix is not think-dependent.
 func TestChatPromptQwen38TruncationDropsUserQuery(t *testing.T) {
 	long := strings.Repeat("token ", 400)
 

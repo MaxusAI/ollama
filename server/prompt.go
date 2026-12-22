@@ -12,7 +12,8 @@ import (
 
 	// Image formats imageTokenCost can size from the header, along with webp,
 	// which routes.go imports. Anything else llama.cpp's stb decoder accepts
-	// (e.g. tga) falls back to the worst-case estimate: 16386 tokens for
+	// (e.g. tga, and the BMP kinds x/image/bmp refuses, such as 16-bit and
+	// OS/2 files) falls back to the worst-case estimate: 16386 tokens for
 	// qwen3vl, which drops all history from a context smaller than that.
 	_ "image/gif"
 	_ "image/jpeg"

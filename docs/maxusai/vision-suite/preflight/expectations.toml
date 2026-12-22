@@ -6441,7 +6441,7 @@ ladder = [68, 146, 578, 2306, 5186]
 # the rollback target's profile. The rows are cuda-0-40-21's, carried after measurement on this payload, not before:
 # - Measured on the fold image sync-0.40.25-fold (0.40.21-dynres-10-ge7ba325, a full build of the fold at e7ba32554;
 #   its later commits change docs, gate drivers, one test fixture, the preflight files, #541's Apple-only MLX carry and
-#   served Go: #543's qwen3-vl image ceiling, which no row here exercises) on sm_120a, 2026-12-20, in a
+#   served Go: #543's qwen3-vl image ceiling and #545's BMP sizing, which no row here exercises) on sm_120a, 2026-12-20, in a
 #   production-like canary (both GPUs visible, production's env), against the 8TB store.
 # - measure_ladder.py: all three ladders equal cuda-0-40-21's, with the same models, prefixes (nemotron_h_omni 19,
 #   gemma4 19, qwen35 13) and pixel budgets.
