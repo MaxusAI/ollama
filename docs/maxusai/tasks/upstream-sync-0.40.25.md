@@ -248,6 +248,17 @@ All 412 files of the run are in `preflight-runs/gate6-0425-files`.
   0014), so it cannot resume inside a bidirectional image block.
 - Upstream's own tests of the cache fail when their temporary directory is on that disk, and pass elsewhere.
 
+**The swap for CUDA: `tasks/swap-v0425.sh`.** `swap-v0421.sh` refuses any changed file outside `docs/` and Go, so #541's
+build files would have stopped this tag.
+- **Allowed by exact name:** three READMEs and the Metal patch, which only an Apple build reads.
+- **Allowed only as reviewed, at `8a9891a67`:** `cmake/local.cmake`, `cmake/mlx-carry.cmake` and `mlx/CMakeLists.txt`.
+  The CUDA stages read these, and they are what keeps the Metal patch off CUDA. An edit to one stops the swap until it
+  is reviewed again. The payload hash check cannot catch that, because the payload is always the base image's own.
+- **A failed `git diff` now stops the swap.** In `swap-v0421.sh` it printed nothing, which read as "nothing changed".
+- **Tested 2026-12-22:** 13 trial tags against a stub `docker`, each accepted or refused for the expected reason, also
+  with #544 and #545 merged. Then one real run on a trial merge into `main`, under a throwaway image name: stamp
+  `0.40.25-dynres-0-g<sha>`, all 5,316 payload files hash-identical, 2 min 20 s. That image was not served, and is removed.
+
 ## What the gates must re-measure
 
 - **MLX, dense nvfp4:** the vision goldens and the MLX ladders, for the scale that now goes through the kernel.
