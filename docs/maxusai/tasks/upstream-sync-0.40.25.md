@@ -282,6 +282,8 @@ PNGs, which both decoders read identically, so none could show it.
   commit reverted. The score does not move (877 and 879).
 - **gemma4:31b-nvfp4 runs on MLX,** whose images Go decodes on both builds, so the decoder cannot touch it. 15 of 1,000
   answers differ. On rows 0-199, where Metal lost three, both CUDA builds score 171 and no verdict changes.
+- **Rows 0-199 alone mislead on gemma4:31b GGUF.** They go 171 → 170 here, as on Metal, while all 1,000 go 830 → 834: two
+  of the three lost rows and one of the seven gained are in that slice.
 - **For later gates:** the vision suite needs a JPEG case, or a decoder change will pass unseen again.
 
 The arms, scripts and logs are in `preflight-runs/fold0425-drivers/jpeg-ocrbench`.
