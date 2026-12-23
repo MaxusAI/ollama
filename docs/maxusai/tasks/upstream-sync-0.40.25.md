@@ -12,7 +12,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
     which spells a control token stays text;
   - GGUF and MLX streams that end without a final response are an error, where they used to read as complete.
 
-## Status (updated 2026-12-22)
+## Status (updated 2026-12-23)
 
 | gate | state |
 |---|---|
@@ -23,8 +23,8 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | MLX tests | **the twelve tests the fold ported pass** (scale test, vision goldens and e2e among them, none skipped), on the image's payload on sm_120a. The first chain had stopped here without running a test: `golang:1.26` is go 1.26.11, `go.mod` asks for 1.26.12, and the driver did not let Go fetch it (fixed in `84a8f09ab`). Of 45 failing tests, 5 are v0.40.21's known reds and about 36 are upstream's disk-cache tests refusing a `/tmp` on the root disk (driver fixed in `da95fef35`). **The fork fails no MLX test that upstream's own v0.40.25 tree passes** on the same payload and GPU (below) |
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passed 304 tests at that commit, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
-| 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): llama.cpp 87fc32a54 moves the expert router to another kernel for the 4-token batch that ends each prompt. The maintainer accepted the change |
-| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. **Preflight passes** on the carried build `0.40.21-dynres-18-g4c27407` (#541): `mlx-metal-0-40-25` PASS=26 SKIP=20, `metal-0-40-25` PASS=10 SKIP=22. Gate 6 to come |
+| 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): llama.cpp 87fc32a54 moves the expert router to another kernel for the 4-token batch that ends each prompt. The maintainer accepted the change. **JPEG inputs, which this gate never sent, were measured on 2026-12-23: no accuracy loss over 1,000 OCRBench rows on four models** (below) |
+| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. **Preflight passes** on the carried build `0.40.21-dynres-18-g4c27407` (#541): `mlx-metal-0-40-25` PASS=26 SKIP=20, `metal-0-40-25` PASS=10 SKIP=22. **Gate 6, think off: the vision suite is level with production**; OCRBench rows 0-199 go 175 → 172 on gemma4:31b-nvfp4 and 171 → 170 on gemma4:31b-it-q4_K_M, each traced to one upstream change (the PR comment of 2026-12-23). Think-on to come |
 | gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits, and the fork passes it again (below) |
 
 ## Native inputs
@@ -229,6 +229,62 @@ production's env, one greedy run per cell:
 - One greedy path per cell: the build's behaviour, not a rate.
 
 All 412 files of the run are in `preflight-runs/gate6-0425-files`.
+
+## JPEG inputs: OCRBench, fold against production (CUDA, 2026-12-23)
+
+**No accuracy loss on JPEGs.** The Metal host found that llama.cpp `442cadfdc` (#34268 there) replaces the stb_image
+decoder with Wuffs, which moves JPEG pixels slightly. The commit is in b13494 and not in b12973. Every gate above sends
+PNGs, which both decoders read identically, so none could show it.
+
+- **Runs.** `extbench.py`, all 1,000 rows of `echo840/OCRBench` (every image a JPEG), think off, greedy, `num_ctx` 16384,
+  production's environment, GPU0. `old` is production's `0.40.21-dynres-7-g4d6951b`; `new` is the fold with #544 and #545,
+  `0.40.21-dynres-36-g537e92b`. One run per arm, no errors, equal token counts on every row.
+
+| pair (A is production, B the fold; rows of 1,000) | both ✓ | both ✗ | A only | B only | McNemar exact p |
+|---|---|---|---|---|---|
+| ocr5-old-gemma4-31b-it-q4_K_M vs ocr5-new-gemma4-31b-it-q4_K_M | 827 | 163 | 3 | 7 | 0.344 |
+| ocr5-old-gemma4-31b-nvfp4 vs ocr5-new-gemma4-31b-nvfp4 | 831 | 165 | 1 | 3 | 0.625 |
+| ocr5-old-qwen3-6-35b-a3b-q4_K_M vs ocr5-new-qwen3-6-35b-a3b-q4_K_M | 868 | 112 | 9 | 11 | 0.824 |
+| ocr5-old-qwen3-8-27b-q4_K_M vs ocr5-new-qwen3-8-27b-q4_K_M | 850 | 137 | 11 | 2 | 0.022 |
+
+| arm | accuracy | ±1 s.e. | mean s/item | median | mean prompt_eval |
+|---|---|---|---|---|---|
+| ocr5-old-gemma4-31b-it-q4_K_M | 0.830 | 0.012 | 2.2 | 2.1 | 1122 |
+| ocr5-new-gemma4-31b-it-q4_K_M | 0.834 | 0.012 | 2.1 | 2.0 | 1122 |
+| ocr5-old-gemma4-31b-nvfp4 | 0.832 | 0.012 | 2.1 | 1.8 | 1122 |
+| ocr5-new-gemma4-31b-nvfp4 | 0.834 | 0.012 | 1.9 | 1.8 | 1122 |
+| ocr5-old-qwen3-6-35b-a3b-q4_K_M | 0.877 | 0.010 | 0.7 | 0.5 | 1344 |
+| ocr5-new-qwen3-6-35b-a3b-q4_K_M | 0.879 | 0.010 | 0.7 | 0.5 | 1344 |
+| ocr5-old-qwen3-8-27b-q4_K_M | 0.861 | 0.011 | 1.3 | 1.0 | 1344 |
+| ocr5-new-qwen3-8-27b-q4_K_M | 0.852 | 0.011 | 1.4 | 1.1 | 1344 |
+
+- The seconds were taken on a busy host with both arms sharing the GPU. They are not a speed result.
+- **The decoder explains the dense GGUF models.** The changed rows and every tenth row went to both builds again, as the
+  JPEG and as a PNG of one fixed decode. Every JPEG answer repeated (453 of 453 per build). On the same PNG, both builds
+  gave the same answer on 143 of 143 rows of gemma4:31b and 147 of 148 of qwen3.8.
+- **qwen3.8:27b's 861 → 852 is not the new decoder reading worse.** All 1,000 rows were run again as PNGs:
+
+  | pixels | build | correct of 1,000 | answers that differ from the fold's JPEG arm |
+  |---|---|---|---|
+  | stb_image's, from the JPEG | production | 861 | 56 |
+  | Wuffs's, from the JPEG | fold | 852 | - |
+  | libjpeg-turbo's (PIL) | production | 852 | 2 |
+  | libjpeg-turbo's (PIL) | fold | 852 | 0 |
+  | libjpeg-turbo's, each value moved by -1, 0 or +1 at random | production | 856 | 87 |
+  | the same, another seed | fold | 854 | 84 |
+
+  - The new decoder answers as the usual JPEG library does. stb_image was the odd one out.
+  - Random noise of 1 in 255 changes more answers than the decoder does. Production's 861 is the highest of the pixel
+    versions tried, and it does not differ significantly from either noise arm (p = 0.33 and 0.14).
+- **qwen3.6:35b-a3b changes for a second reason too.** On the same PNG the builds agree on 124 of 162 rows only, and on
+  90 of the 95 rows that were not picked for having changed. The likely cause is 87fc32a54 again: the expert router is F32,
+  2,048 by 256, and the commit's rule takes it to MMVF at 4 tokens on this GPU. That is by reading, not by a build with the
+  commit reverted. The score does not move (877 and 879).
+- **gemma4:31b-nvfp4 runs on MLX,** whose images Go decodes on both builds, so the decoder cannot touch it. 15 of 1,000
+  answers differ. On rows 0-199, where Metal lost three, both CUDA builds score 171 and no verdict changes.
+- **For later gates:** the vision suite needs a JPEG case, or a decoder change will pass unseen again.
+
+The arms, scripts and logs are in `preflight-runs/fold0425-drivers/jpeg-ocrbench`.
 
 ## Before the deploy
 
