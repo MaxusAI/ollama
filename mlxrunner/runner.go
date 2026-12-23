@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -127,7 +128,10 @@ type Runner struct {
 	grammarEngine *grammarEngine
 	// spec is the speculative-decoding subsystem. Nil when the model ships no
 	// draft head.
-	spec *speculation
+	spec             *speculation
+	checkpoints      *runnerCheckpoints
+	cacheLayout      cacheLayout
+	restoreAllLayers bool
 
 	// Last retention observation for new slots; accessed on the MLX worker.
 	snapshotLimitBytes int64
@@ -147,6 +151,9 @@ func (r *Runner) Load(modelName string) error {
 	// it trims reflect a loaded model rather than an empty allocator.
 	configureCacheLimit()
 	r.configureParallelism()
+	if r.cache != nil {
+		r.checkpoints.open(r.cache)
+	}
 	return nil
 }
 
@@ -163,6 +170,13 @@ func (r *Runner) loadModel(modelName string) (weights []*mlx.Array, err error) {
 			err = e
 			return nil
 		}
+		defer func() {
+			if err != nil {
+				if closer, ok := m.(interface{ Close() error }); ok {
+					_ = closer.Close()
+				}
+			}
+		}()
 
 		var skippedTensors []string
 		if s, ok := m.(model.SkippedTensorsModel); ok {
@@ -216,6 +230,10 @@ func (r *Runner) loadModel(modelName string) (weights []*mlx.Array, err error) {
 		}
 
 		r.Model = m
+		r.checkpoints = newRunnerCheckpoints(root.Manifest)
+		if r.checkpoints != nil {
+			r.checkpoints.layout = r.cacheLayout
+		}
 		mlx.EnableCompile()
 		// Speech-only models have no tokenizer; models that also chat need
 		// the text pipeline.
@@ -264,6 +282,13 @@ func servedContextLength(numCtx, maxContext int) int {
 }
 
 func (r *Runner) Close() {
+	r.checkpoints.close()
+	r.checkpoints = nil
+	if closer, ok := r.Model.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil {
+			slog.Warn("close model resources", "error", err)
+		}
+	}
 	r.cache.close()
 	r.cache = nil
 	if r.grammarEngine != nil {
@@ -587,19 +612,31 @@ func loadTensorsFromManifest(root *model.Root, skippedTensors []string) (map[str
 		skip[name] = true
 	}
 	skipped, skippedBytes := 0, 0
-	// Phase 1: Load all tensors raw from all blobs
-	rawTensors := make(map[string]*mlx.Array)
+	layers := root.Manifest.TensorLayers()
+	unique := layers[:0]
+	var weightBytes int64
 	seen := make(map[string]bool)
-	for _, layer := range root.Manifest.TensorLayers() {
+	for _, layer := range layers {
 		if seen[layer.Digest] {
 			continue
 		}
 		seen[layer.Digest] = true
+		weightBytes += layer.Size
+		unique = append(unique, layer)
+	}
+	load := mlx.Load
+	if useUncachedMetalWeightReads(weightBytes) {
+		load = mlx.LoadUncached
+	}
+
+	// Phase 1: Load all tensors raw from all blobs.
+	rawTensors := make(map[string]*mlx.Array)
+	for _, layer := range unique {
 		blobPath, err := manifest.BlobsPath(layer.Digest)
 		if err != nil {
 			return nil, err
 		}
-		for name, arr := range mlx.Load(blobPath) {
+		for name, arr := range load(blobPath) {
 			// Native safetensors loads are lazy. Filter excluded arrays before
 			// the Metal pre-pass materializes their payloads, including when a
 			// blob also contains tensors needed by the target or draft model.
@@ -647,37 +684,73 @@ func loadTensorsFromManifest(root *model.Root, skippedTensors []string) (map[str
 	return allTensors, nil
 }
 
-func (r *Runner) Run(host, port string, mux http.Handler) error {
-	g, ctx := errgroup.WithContext(context.Background())
+// fatalDrainTimeout bounds how long admitted handlers get to write a fatal
+// error to their clients before the runner closes their connections.
+const fatalDrainTimeout = 5 * time.Second
+
+func (r *Runner) Run(ctx context.Context, stop <-chan struct{}, host, port string, mux http.Handler) error {
+	// A process stop is a scheduler input, not an asynchronous cancellation of
+	// the current forward. Once the scheduler accepts it at a round boundary,
+	// errgroup cancels HTTP handlers and the rest of runner teardown together.
+	g, ctx := errgroup.WithContext(ctx)
+	var handlers sync.RWMutex // keeps model state alive until admitted handlers finish
+	server := &http.Server{
+		Addr: net.JoinHostPort(host, port),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			handlers.RLock()
+			defer handlers.RUnlock()
+			if ctx.Err() != nil {
+				http.Error(w, "runner is shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			mux.ServeHTTP(w, req)
+		}),
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 
 	// Report first, stop second (fork): runBatchRequests recovers an MLX
 	// evaluation failure, reports it to every admitted caller and returns it as
-	// a fatalRunnerError. Returning it here cancels ctx, which stops the HTTP
-	// server below, so the scheduler reloads a clean runner rather than this
-	// process continuing on MLX state a failed evaluation abandoned.
-	g.Go(func() error { return r.runBatchRequests(ctx) })
-
-	srv := &http.Server{Addr: net.JoinHostPort(host, port), Handler: mux}
-
-	// Without this the worker returning an error cancels ctx but ListenAndServe
-	// keeps running, so g.Wait() never returns and the "stop second" above
-	// never takes effect.
+	// a fatalRunnerError. Returning it here cancels ctx, which cancels the
+	// handlers and closes their connections, so drain them first: the error is
+	// already on their channels, and a closed connection would hide it. The
+	// scheduler then reloads a clean runner rather than this process continuing
+	// on MLX state a failed evaluation abandoned.
 	g.Go(func() error {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		err := r.runBatchRequests(ctx, stop)
+		if fatal := (fatalRunnerError{}); errors.As(err, &fatal) {
+			drain, cancel := context.WithTimeout(context.Background(), fatalDrainTimeout)
+			defer cancel()
+			if err := server.Shutdown(drain); err != nil {
+				slog.Warn("MLX request handlers did not drain after a fatal error", "error", err)
+			}
+		}
+		return err
 	})
 
 	g.Go(func() error {
 		slog.Info("Starting HTTP server", "host", host, "port", port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+		err := server.ListenAndServe()
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
 		}
-		return nil
+		return err
 	})
-
-	return g.Wait()
+	g.Go(func() error {
+		<-ctx.Done()
+		slog.Info("stopping MLX runner")
+		// Cancel stalled body reads as well as inference. Close alone does not
+		// wait for handlers; preparation can still hold model/grammar state.
+		err := server.Close()
+		handlers.Lock()
+		defer handlers.Unlock()
+		slog.Debug("MLX request handlers stopped")
+		return err
+	})
+	err := g.Wait()
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 // fatalRunnerError marks a failure the runner must not continue past. MLX

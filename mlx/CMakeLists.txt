@@ -38,6 +38,10 @@ FetchContent_MakeAvailable(mlx-c)
 # Stamp libmlx with the pinned commit's git describe so the built library
 # identifies its exact MLX commit, not just mlx/version.h's MAJOR.MINOR.PATCH.
 if(TARGET mlx_version AND DEFINED FETCHCONTENT_SOURCE_DIR_MLX)
+    # MaxusAI: re-configure, and so re-stamp, when the carried patches or the
+    # files they touch change (cmake/mlx-carry.cmake, ADR 0051).
+    include(${CMAKE_CURRENT_LIST_DIR}/../cmake/mlx-carry.cmake)
+    ollama_mlx_carry_watch("${mlx_SOURCE_DIR}")
     execute_process(
         COMMAND git describe --tags --first-parent --abbrev=7 --long --dirty --always
         WORKING_DIRECTORY ${mlx_SOURCE_DIR}
@@ -47,6 +51,15 @@ if(TARGET mlx_version AND DEFINED FETCHCONTENT_SOURCE_DIR_MLX)
         RESULT_VARIABLE _mlx_git_result
     )
     if(_mlx_git_result EQUAL 0 AND _mlx_git_version)
+        # MaxusAI: a tree that is the pin plus exactly the carried patches says
+        # -carry.<id>, not -dirty (cmake/mlx-carry.cmake, ADR 0051).
+        if(_mlx_git_version MATCHES "-dirty$")
+            ollama_mlx_carry_id("${mlx_SOURCE_DIR}" _mlx_carry_id)
+            if(_mlx_carry_id)
+                string(REGEX REPLACE "-dirty$" "-carry.${_mlx_carry_id}"
+                    _mlx_git_version "${_mlx_git_version}")
+            endif()
+        endif()
         # Strip leading "v" prefix for consistency
         string(REGEX REPLACE "^v" "" _mlx_git_version "${_mlx_git_version}")
         get_target_property(_mlx_defs mlx_version COMPILE_DEFINITIONS)

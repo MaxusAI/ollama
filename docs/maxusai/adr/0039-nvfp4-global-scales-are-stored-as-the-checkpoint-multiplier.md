@@ -4,7 +4,7 @@
   v0.34.2 fold, where the files it touches had just moved. Arises from
   [#312](https://github.com/MaxusAI/ollama/issues/312) and gates part of
   [#287](https://github.com/MaxusAI/ollama/pull/287). Amended 2026-09-29: the change reaches Metal too, through
-  `QuantizedMatmul` (Consequences).
+  `QuantizedMatmul` (Consequences). Amended 2026-12-20: MLX now takes `QuantizedMatmul`'s scale (Consequences).
 - **Date:** 2026-09-19
 - **Deciders:** MaxusAI fork maintainers
 
@@ -114,6 +114,13 @@ MLX, and nowhere else.**
     - Metal's goldens on the v0.34.4 release read `0.0898`
       ([#404](https://github.com/MaxusAI/ollama/pull/404)).
     - The Metal host found the discrepancy ([#414](https://github.com/MaxusAI/ollama/pull/414)).
+- **Amended 2026-12-20 (the v0.40.25 fold): `QuantizedMatmul` hands its scale to MLX.** MLX
+  2e16d349 gave `quantized_matmul` a global scale, so for a scalar scale this wrapper is now
+  one of the call sites that convert, through `mlx.ToMLXRepresentation`. Other shapes are still
+  scaled in the wrapper, as given. The kernel computes `m × 2688 / 2688` in float32, so the
+  one-ulp round trip above is back for 31b's 17 scales. It now acts on the kernel's fp32 sum,
+  which is rounded to bf16 once, where the wrapper rounded before and after scaling. If the
+  vision goldens do not hold, the alternative is to keep scaling in the wrapper.
 - One risk, and it is the reason for the test: a call site that hands the scale to MLX and
   is missed would silently apply a scale 2688× too small. The failure is loud in output
   quality, not in a crash.

@@ -44,6 +44,7 @@ import (
 	"github.com/ollama/ollama/logutil"
 	"github.com/ollama/ollama/manifest"
 	"github.com/ollama/ollama/middleware"
+	"github.com/ollama/ollama/mlxrunner"
 	"github.com/ollama/ollama/model/parsers"
 	"github.com/ollama/ollama/model/renderers"
 	"github.com/ollama/ollama/template"
@@ -630,6 +631,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 	}
 
 	prompt := req.Prompt
+	var segments []llm.PromptSegment
 	var leadingBOS string
 	// generateMsgs is set when the chat-like rendered flow built the prompt;
 	// it enables re-rendering the prompt with the emitted thinking appended for
@@ -737,7 +739,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 					prompt = b.String()
 				}
 			} else {
-				prompt, media, genPassOneIdx, err = chatPromptFrom(c.Request.Context(), m, r.Tokenize, optionsForPrompt(opts, r), values.Messages, []api.Tool{}, req.Think, genTruncate, noTruncateBound)
+				prompt, media, segments, genPassOneIdx, err = chatPromptFrom(c.Request.Context(), m, promptTokenizer(r), optionsForPrompt(opts, r), values.Messages, []api.Tool{}, req.Think, genTruncate, noTruncateBound)
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
@@ -749,6 +751,9 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 						for j := range media[i].TagOffsets {
 							media[i].TagOffsets[j] += b.Len()
 						}
+					}
+					if segments != nil {
+						segments = append([]llm.PromptSegment{{Text: b.String(), Tokens: req.Context}}, segments...)
 					}
 					b.WriteString(prompt)
 					prompt = b.String()
@@ -868,7 +873,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		// contextPrompt is what the final Context field is tokenized against;
 		// it stays the original prompt for the textual continuation and is
 		// retargeted to the re-rendered prompt in the transition flow.
-		contextPrompt := prompt
+		contextPrompt, contextSegments := prompt, segments
 		// parserErr records a builtin-parser rejection so the callback can stop
 		// generation by cancelling instead of writing to ch. Writing the error
 		// from inside the callback wedges the request: the callback cannot halt
@@ -911,6 +916,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 
 			err := r.Completion(ctx, llm.CompletionRequest{
 				Prompt:                     prompt,
+				Segments:                   segments,
 				Media:                      media,
 				Format:                     currentFormat,
 				Options:                    passOpts,
@@ -1063,7 +1069,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 					res.LoadDuration = checkpointLoaded.Sub(checkpointStart)
 
 					if !req.Raw {
-						tokens, err := r.Tokenize(c.Request.Context(), contextPrompt+sb.String())
+						tokens, err := promptTokenizer(r)(c.Request.Context(), contextPrompt+sb.String(), extendPromptSegments(contextSegments, sb.String()))
 						if err != nil {
 							ch <- gin.H{"error": err.Error()}
 							return
@@ -1115,6 +1121,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 					// Continue the exact token stream: the prompt plus
 					// everything generated plus the marker (already in sb).
 					prompt = contextPrompt + sb.String()
+					segments = extendPromptSegments(contextSegments, sb.String())
 				} else {
 					// The transition cancelled pass one mid-stream before its
 					// final metrics arrived; reconstruct them so the final
@@ -1130,7 +1137,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 						// runners and paths that report nothing (ADR 0010 is
 						// best-effort).
 						if pass1 = reportedPassMetrics(firstPassMetrics); pass1 == nil {
-							pass1 = transitionPassMetrics(c.Request.Context(), r, contextPrompt, sb.String(), passStart, firstChunkAt)
+							pass1 = transitionPassMetrics(c.Request.Context(), r, contextPrompt, contextSegments, sb.String(), passStart, firstChunkAt)
 							reconstructed = pass1 != nil
 						}
 					}
@@ -1141,7 +1148,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 					}
 
 					generateMsgs = append(generateMsgs, msg)
-					prompt, _, _, err = chatPromptFrom(c.Request.Context(), m, r.Tokenize, promptOpts, generateMsgs, []api.Tool{}, req.Think, truncate, genPassOneIdx)
+					prompt, _, segments, _, err = chatPromptFrom(c.Request.Context(), m, promptTokenizer(r), promptOpts, generateMsgs, []api.Tool{}, req.Think, truncate, genPassOneIdx)
 					if err != nil {
 						slog.Error("generate prompt error applying structured outputs", "error", err)
 						ch <- gin.H{"error": err.Error()}
@@ -1149,8 +1156,10 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 					}
 					// force constraining by opening the answer's header; see
 					// formatContinuationHeader.
-					prompt += formatContinuationHeader(m, builtinParser)
-					contextPrompt = prompt
+					header := formatContinuationHeader(m, builtinParser)
+					prompt += header
+					segments = extendPromptSegments(segments, header)
+					contextPrompt, contextSegments = prompt, segments
 					sb.Reset()
 				}
 
@@ -1165,7 +1174,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 				if ctxLen := r.ContextLength(); ctxLen > 0 {
 					numCtx = ctxLen
 				}
-				continuationTokens, terr := r.Tokenize(c.Request.Context(), prompt)
+				continuationTokens, terr := promptTokenizer(r)(c.Request.Context(), prompt, segments)
 				if reconstructed && terr == nil {
 					// Both prompts tokenize as pure text here, so the delta is
 					// exactly the appended thinking (any image placeholders
@@ -1303,8 +1312,8 @@ func reportedPassMetrics(m api.Metrics) *llm.CompletionResponse {
 	}
 }
 
-func transitionPassMetrics(ctx context.Context, r llm.LlamaServer, prompt, output string, passStart, firstChunkAt time.Time) *llm.CompletionResponse {
-	promptTokens, perr := r.Tokenize(ctx, prompt)
+func transitionPassMetrics(ctx context.Context, r llm.LlamaServer, prompt string, segments []llm.PromptSegment, output string, passStart, firstChunkAt time.Time) *llm.CompletionResponse {
+	promptTokens, perr := promptTokenizer(r)(ctx, prompt, segments)
 	evalTokens, eerr := r.Tokenize(ctx, output)
 	if perr != nil || eerr != nil {
 		return nil
@@ -1470,7 +1479,7 @@ func (s *Server) SystemOneHandler(c *gin.Context) {
 	}
 	var encoding string
 	switch m.Config.Renderer {
-	case "tev1", "clef", "strands", "kev", "pplx", "d3", "autotrust-decision", "d1":
+	case "tev1", "clef", "strands", "kev", "pplx", "d3", "autotrust-decision", "d1", "nemotron-decision":
 		encoding = m.Config.Renderer
 	}
 	compiled, err := decision.Compile(req, encoding)
@@ -1972,6 +1981,7 @@ func (s *Server) PullHandler(c *gin.Context) {
 	ch := make(chan any)
 	go func() {
 		defer close(ch)
+		defer recoverStreamPanic(c.Request.Context(), ch)
 		fn := func(r api.ProgressResponse) {
 			ch <- r
 		}
@@ -2026,6 +2036,7 @@ func (s *Server) PushHandler(c *gin.Context) {
 	ch := make(chan any)
 	go func() {
 		defer close(ch)
+		defer recoverStreamPanic(c.Request.Context(), ch)
 		fn := func(r api.ProgressResponse) {
 			ch <- r
 		}
@@ -2856,9 +2867,13 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 	}
 	corsConfig.AllowOrigins = envconfig.AllowedOrigins()
 
-	r := gin.Default()
+	r := gin.New()
 	r.HandleMethodNotAllowed = true
 	r.Use(
+		// Abort after Logger finishes and outside Recovery so net/http sees ErrAbortHandler.
+		abortInterruptedCloudResponse,
+		gin.Logger(),
+		gin.Recovery(),
 		cors.New(corsConfig),
 		allowedHostsMiddleware(s.addr),
 	)
@@ -3031,6 +3046,12 @@ func Serve(ln net.Listener) error {
 		done()
 	}()
 
+	if !envconfig.NoPrune() {
+		if err := mlxrunner.PruneCache(schedCtx); err != nil {
+			slog.Warn("KV cache cleanup deferred", "error", err)
+		}
+	}
+
 	s.sched.Run(schedCtx)
 
 	// register the experimental webp decoder
@@ -3130,14 +3151,14 @@ func streamResponse(c *gin.Context, ch chan any) {
 
 		bts, err := json.Marshal(val)
 		if err != nil {
-			slog.Info(fmt.Sprintf("streamResponse: json.Marshal failed with %s", err))
+			slog.Info("streamResponse: json.Marshal failed", "error", err)
 			return false
 		}
 
 		// Delineate chunks with new-line delimiter
 		bts = append(bts, '\n')
 		if _, err := w.Write(bts); err != nil {
-			slog.Info(fmt.Sprintf("streamResponse: w.Write failed with %s", err))
+			slog.Info("streamResponse: w.Write failed", "error", err)
 			return false
 		}
 
@@ -3838,7 +3859,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 	processedTools := req.Tools
 
 	if parserName != "" {
-		builtinParser = parsers.ParserForName(parserName)
+		builtinParser = parsers.ParserForRenderer(parserName, m.Config.Renderer)
 		if builtinParser != nil {
 			// Determine last message for chat prefill
 			var lastMessage *api.Message
@@ -3855,7 +3876,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 	// passOneIdx is the window this prompt settled on. The ADR 0004 second
 	// pass pins itself to it so the continuation cannot silently see less
 	// history than the thinking was produced with.
-	prompt, media, passOneIdx, err := chatPromptFrom(c.Request.Context(), m, r.Tokenize, promptOpts, msgs, processedTools, req.Think, truncate, noTruncateBound)
+	prompt, media, segments, passOneIdx, err := chatPromptFrom(c.Request.Context(), m, promptTokenizer(r), promptOpts, msgs, processedTools, req.Think, truncate, noTruncateBound)
 	if err != nil {
 		slog.Error("chat prompt error", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -3988,6 +4009,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 
 			err := r.Completion(ctx, llm.CompletionRequest{
 				Prompt:                     prompt,
+				Segments:                   segments,
 				Media:                      media,
 				Format:                     currentFormat,
 				JSONDocument:               documentPass,
@@ -4184,14 +4206,12 @@ func (s *Server) ChatHandler(c *gin.Context) {
 
 				if len(req.Tools) > 0 {
 					toolCalls, content := toolParser.Add(res.Message.Content)
-					if len(content) > 0 {
+					if len(content) > 0 || len(toolCalls) > 0 {
 						res.Message.Content = content
-					} else if len(toolCalls) > 0 {
 						for i := range toolCalls {
 							toolCalls[i].ID = toolCallId()
 						}
 						res.Message.ToolCalls = toolCalls
-						res.Message.Content = ""
 					} else if res.Message.Thinking != "" {
 						// don't return, fall through to send
 					} else {
@@ -4250,7 +4270,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 					// keep the textual reconstruction for the runners and
 					// paths that report nothing (ADR 0010 is best-effort).
 					if pass1 = reportedPassMetrics(firstPassMetrics); pass1 == nil {
-						pass1 = transitionPassMetrics(c.Request.Context(), r, prompt, raw.String(), passStart, firstChunkAt)
+						pass1 = transitionPassMetrics(c.Request.Context(), r, prompt, segments, raw.String(), passStart, firstChunkAt)
 						reconstructed = pass1 != nil
 					}
 				}
@@ -4261,7 +4281,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 				}
 
 				msgs = append(msgs, msg)
-				prompt, _, _, err = chatPromptFrom(c.Request.Context(), m, r.Tokenize, promptOpts, msgs, processedTools, req.Think, truncate, passOneIdx)
+				prompt, _, segments, _, err = chatPromptFrom(c.Request.Context(), m, promptTokenizer(r), promptOpts, msgs, processedTools, req.Think, truncate, passOneIdx)
 				if err != nil {
 					slog.Error("chat prompt error applying structured outputs", "error", err)
 					ch <- gin.H{"error": err.Error()}
@@ -4270,7 +4290,9 @@ func (s *Server) ChatHandler(c *gin.Context) {
 				// force constraining by opening the answer's header, the parser is already at this state;
 				// see formatContinuationHeader.
 				// TODO(parthsareen): consider adding prefill disambiguation logic to the renderer for structured outputs.
-				prompt += formatContinuationHeader(m, builtinParser)
+				header := formatContinuationHeader(m, builtinParser)
+				prompt += header
+				segments = extendPromptSegments(segments, header)
 
 				// The continuation re-submits the thinking as prompt. If that
 				// no longer fits the context window, there is no room to
@@ -4283,7 +4305,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 				if ctxLen := r.ContextLength(); ctxLen > 0 {
 					numCtx = ctxLen
 				}
-				continuationTokens, terr := r.Tokenize(c.Request.Context(), prompt)
+				continuationTokens, terr := promptTokenizer(r)(c.Request.Context(), prompt, segments)
 				if reconstructed && terr == nil {
 					// Both prompts tokenize as pure text here, so the delta is
 					// exactly the appended thinking (any image placeholders

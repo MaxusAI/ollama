@@ -314,9 +314,10 @@ class TestPayloadProofCustomBounds(unittest.TestCase):
     """Which bounds carry '(custom value)' is per-arch, not universal.
 
     visionServerArgs passes both --image-min-tokens and --image-max-tokens for
-    gemma4 and nemotron_h_omni, but only the min for the qwen VL family, whose
-    max is llama.cpp's structural set_limit_image_tokens(8, 4096) ceiling. A
-    check that demands "(custom value)" on both fails a correct qwen build.
+    gemma4 and nemotron_h_omni. For the qwen VL family it passed only the min
+    until the v0.40.25 fold, and its max was llama.cpp's structural
+    set_limit_image_tokens(8, 4096) ceiling; QWEN is a row of those builds. A
+    check that demands "(custom value)" on both fails a correct one.
     """
 
     QWEN = {"image_min_pixels": 1048576, "image_max_pixels": 4194304,
@@ -748,6 +749,10 @@ class TestExpectationsFile(unittest.TestCase):
             self.assertRegex(sha, r"^[0-9a-f]{40}$",
                              f"{pid}: mlx_build should be the full MLX_VERSION "
                              f"commit")
+            if "mlx_carry" in prof:
+                self.assertRegex(prof["mlx_carry"], r"^[0-9a-f]{8}$",
+                                 f"{pid}: mlx_carry is the 8-hex id from the "
+                                 f"MLX stamp's -carry.<id> (ADR 0051)")
 
     def test_pixel_budgets_equal_tokens_times_stride_squared(self):
         for pid, arches in self.exp["expect"].items():
@@ -1166,6 +1171,58 @@ class TestMlxPayloadPinWindow(unittest.TestCase):
                                              0, log_cmd="cat serve.log")
         self.assertEqual(r["status"], FAIL)
         self.assertIn("dirty", r["summary"] + str(r.get("diagnosis", "")))
+
+    # ---- carried MLX patches (ADR 0051): the stamp's -carry.<id> ----
+
+    CARRY = "da003eda"
+
+    def carry_pin(self, profile, version):
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()) + "+00:00"
+        with mock.patch.object(probes, "container_logs",
+                               return_value=self.line(now, version)):
+            return checks.check_mlx_payload_pin(profile, "native", 0,
+                                                log_cmd="cat serve.log")
+
+    def test_a_carried_patch_set_the_profile_pins_passes(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-carry." + self.CARRY)
+        self.assertEqual(r["status"], PASS, r["summary"])
+        self.assertIn(self.CARRY, r["summary"])
+
+    def test_a_carried_patch_set_the_profile_never_saw_fails(self):
+        """The case the stamp exists for: same MLX_VERSION, patched payload,
+        and a profile measured on the unpatched pin."""
+        r = self.carry_pin({"mlx_build": self.PIN},
+                           "0.32.1-3-g27fec90-carry." + self.CARRY)
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn(self.CARRY, r["summary"])
+        self.assertNotIn("dirty", r["summary"])
+
+    def test_a_profile_measured_with_patches_fails_an_unpatched_build(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn(self.CARRY, r["summary"])
+
+    def test_a_different_carried_patch_set_fails(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-carry.0badf00d")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("0badf00d", r["summary"])
+
+    def test_a_carry_on_the_wrong_commit_still_fails_on_the_commit(self):
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-37-gc793734-carry." + self.CARRY)
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("not the one measured", r["summary"])
+
+    def test_dirty_still_fails_when_the_profile_pins_a_carry(self):
+        """-dirty means the tree is NOT the pin plus exactly the carried
+        patches; a carry pin must not soften that."""
+        r = self.carry_pin({"mlx_build": self.PIN, "mlx_carry": self.CARRY},
+                           "0.32.1-3-g27fec90-dirty")
+        self.assertEqual(r["status"], FAIL)
+        self.assertIn("dirty", r["summary"])
 
     def test_a_pin_too_short_to_identify_a_commit_never_passes(self):
         """`short.startswith(expected)` accepted a 3-char pin against a commit
@@ -1993,6 +2050,81 @@ class TestCudaProfilesForTheV0421Fold(unittest.TestCase):
                 self.assertEqual(new[arch]["measured_on"], "2026-12-06", f"{pid} {arch}")
 
 
+class TestCudaProfilesForTheV0425Fold(unittest.TestCase):
+    """ADR 0011 and ADR 0032 on the CUDA host. The v0.40.25 fold (#540) moves llama.cpp b12973 -> b13494 and MLX
+    6a4891e5 -> 30cf178b, so CUDA builds of the v0.40.25-dynres lineage get cuda-0-40-25 and mlx-cuda-0-40-25,
+    measured on the fold image 0.40.21-dynres-10-ge7ba325 (sm_120a) through a run-local expectations copy.
+
+    The interim stamps (0.40.21-dynres-N) stay on the 0-40-21 pair, the rollback target's, and payload_pin is what
+    stops a b13494 build from passing there.
+    """
+
+    PROFILES = ("cuda-0-40-25", "mlx-cuda-0-40-25")
+    PREDECESSOR = {"cuda-0-40-25": "cuda-0-40-21", "mlx-cuda-0-40-25": "mlx-cuda-0-40-21"}
+    ADMIT = (
+        "0.40.25-dynres-0-gabcdef0",    # a v0.40.25-dynres tag
+        "0.40.25-dynres-3-g1234567",    # main past it
+        "0.40.25-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.21-dynres-10-ge7ba325",       # the fold's interim build: cuda-0-40-21 claims it
+        "0.40.21-dynres-7-g4d6951b",        # production on main past v0.40.21-dynres
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.25 with the 5 cut off
+        "0.40.25-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.23-dynres-0-gabcdef0",        # an upstream release no fold of ours took: measure first
+        "0.40.26-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PROFILES:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_pair_shares_one_pattern(self):
+        pats = {pid: self.exp["profiles"][pid]["version_pattern"] for pid in self.PROFILES}
+        self.assertEqual(len(set(pats.values())), 1, f"the 0.40.25 CUDA pair drifted: {pats}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for platform, p25, p21 in (("cuda", "cuda-0-40-25", "cuda-0-40-21"),
+                                   ("mlx-cuda", "mlx-cuda-0-40-25", "mlx-cuda-0-40-21")):
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.25-dynres-0-gabcdef0")[0], p25)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-7-g4d6951b")[0], p21)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-10-ge7ba325")[0], p21)
+
+    def test_the_payload_pins(self):
+        self.assertEqual(self.exp["profiles"]["cuda-0-40-25"]["llama_cpp_build"], "22089e2be")
+        for pid in self.PROFILES:
+            self.assertEqual(self.exp["profiles"][pid]["mlx_build"], "30cf178bb981dfe50d6a24ac9def412f16c1bce2")
+
+    def test_the_poison_probe_has_its_own_entry(self):
+        """A CUDA profile without one skips the qwen2.5vl probe: every CUDA canary from v0.40.2 to v0.40.19 did."""
+        self.assertIn("cuda-0-40-25", self.exp["poison"])
+
+    def test_ladders_equal_the_previous_payloads(self):
+        """Measured, and byte-identical to the predecessors': a split is a finding, not a typo to align."""
+        for pid in self.PROFILES:
+            new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
+            self.assertEqual(sorted(new), sorted(old), pid)
+            for arch in new:
+                self.assertEqual(new[arch]["ladder"], old[arch]["ladder"], f"{pid} {arch}")
+                self.assertEqual(new[arch]["measured_on"], "2026-12-20", f"{pid} {arch}")
+
+    def test_qwen35_sets_both_bounds_by_flag(self):
+        """b13494 caps a Qwen-VL image at 2116 tokens unless --image-max-tokens is passed, so the fork passes both
+        bounds and the load log marks both custom. A ["min"] row here fails payload_proof on a correct build."""
+        self.assertEqual(self.exp["expect"]["cuda-0-40-21"]["qwen35"].get("custom_bounds"), ["min"])
+        self.assertNotIn("custom_bounds", self.exp["expect"]["cuda-0-40-25"]["qwen35"])
+
+
 class TestMetalProfilesForTheV0421Fold(unittest.TestCase):
     """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.21 fold (#523, the Metal leg #525): MLX 54a70511 ->
     6a4891e5 and llama.cpp b12177 -> b12973, so the v0.40.21-dynres lineage gets mlx-metal-0-40-21 and metal-0-40-21,
@@ -2062,6 +2194,104 @@ class TestMetalProfilesForTheV0421Fold(unittest.TestCase):
             for arch in new:
                 self.assertEqual(new[arch]["ladder"], old[arch]["ladder"], f"{pid} {arch}")
                 self.assertEqual(new[arch]["measured_on"], "2026-12-05", f"{pid} {arch}")
+
+
+class TestMetalProfilesForTheV0425Fold(unittest.TestCase):
+    """ADR 0011, ADR 0032 and ADR 0051 on Apple Silicon at the v0.40.25 fold (#540, the Metal leg #541): MLX 6a4891e5
+    -> 30cf178b with the carried Metal patch, and llama.cpp b12973 -> b13494, so the v0.40.25-dynres lineage gets
+    mlx-metal-0-40-25 and metal-0-40-25, measured on the carried fold build 0.40.21-dynres-18-g4c27407 through a
+    run-local expectations copy.
+
+    The interim stamps (0.40.21-dynres-N) stay on the 0-40-21 pair, the rollback target's: payload_pin stops a b13494
+    build there, and mlx_payload_pin a carried one, since 0-40-21 was measured without the carry.
+    """
+
+    PROFILES = ("mlx-metal-0-40-25", "metal-0-40-25")
+    PREDECESSOR = {"mlx-metal-0-40-25": "mlx-metal-0-40-21", "metal-0-40-25": "metal-0-40-21"}
+    MOVED = {("metal-0-40-25", "qwen35"): {"custom_bounds"}, ("metal-0-40-25", "muse-glimmer"): {"custom_bounds"}}
+    ADMIT = (
+        "0.40.25-dynres-0-gabcdef0",    # a v0.40.25-dynres tag
+        "0.40.25-dynres-3-g1234567",    # main past it
+        "0.40.25-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.21-dynres-18-g4c27407",       # the carried fold build, measured through a run-local copy
+        "0.40.21-dynres-0-g3f465c2",        # production's build: the 0-40-21 pair claims it
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.25 with the 5 cut off
+        "0.40.25-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.23-dynres-0-gabcdef0",        # an upstream release no fold of ours took: measure first
+        "0.40.26-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PROFILES:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_pair_shares_cudas_pattern(self):
+        """One fold, one lineage: the Metal pair admits exactly what the CUDA pair does."""
+        pats = {pid: self.exp["profiles"][pid]["version_pattern"]
+                for pid in self.PROFILES + ("cuda-0-40-25", "mlx-cuda-0-40-25")}
+        self.assertEqual(len(set(pats.values())), 1, f"the 0.40.25 pairs drifted: {pats}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for platform, p25, p21 in (("mlx-metal", "mlx-metal-0-40-25", "mlx-metal-0-40-21"),
+                                   ("metal", "metal-0-40-25", "metal-0-40-21")):
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.25-dynres-0-gabcdef0")[0], p25)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-0-g3f465c2")[0], p21)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.21-dynres-18-g4c27407")[0], p21)
+
+    def test_the_payload_pins(self):
+        for pid in self.PROFILES:
+            self.assertEqual(self.exp["profiles"][pid]["llama_cpp_build"], "22089e2be")
+        self.assertEqual(self.exp["profiles"]["mlx-metal-0-40-25"]["mlx_build"],
+                         "30cf178bb981dfe50d6a24ac9def412f16c1bce2")
+
+    def test_the_mlx_profile_names_the_carry_it_was_measured_with(self):
+        """ADR 0051: the build stamped MLX 0.32.5-108-g30cf178-carry.2f2e2132. Without mlx_carry, mlx_payload_pin
+        fails the carried build; the GGUF profile has no MLX payload to pin, and 0-40-21 was measured uncarried."""
+        self.assertEqual(self.exp["profiles"]["mlx-metal-0-40-25"].get("mlx_carry"), "2f2e2132")
+        self.assertNotIn("mlx_carry", self.exp["profiles"]["metal-0-40-25"])
+        self.assertNotIn("mlx_carry", self.exp["profiles"]["mlx-metal-0-40-21"])
+
+    def test_every_row_equals_the_previous_payloads_but_the_moved_bounds(self):
+        """Whole rows, think_format and aspect_ladder included: a split is a finding, not a typo. Every ladder was
+        re-measured on the carried fold build. The GGUF rows' budgets and pixel limits were too, from the load log; the
+        MLX rows' are carried (budgets_observed = false). Only MOVED may differ; test_the_bounds_b13494_moved pins it."""
+        for pid in self.PROFILES:
+            new, old = self.exp["expect"][pid], self.exp["expect"][self.PREDECESSOR[pid]]
+            self.assertEqual(sorted(new), sorted(old), pid)
+            for arch in new:
+                self.assertEqual(new[arch]["measured_on"], "2026-12-21", f"{pid} {arch}")
+                differ = {k for k in new[arch].keys() | old[arch].keys() if new[arch].get(k) != old[arch].get(k)}
+                self.assertEqual(differ - {"measured_on"}, self.MOVED.get((pid, arch), set()), f"{pid} {arch}")
+
+    def test_the_profiles_differ_from_the_previous_only_in_their_pins(self):
+        """arches, patchset, expect_metal_tensor_api and the rest carry over. Losing expect_metal_tensor_api would turn
+        the three metal_tensor checks into skips, and the run would still pass."""
+        for pid, pins in (("mlx-metal-0-40-25", {"mlx_build", "mlx_carry"}), ("metal-0-40-25", set())):
+            new, old = self.exp["profiles"][pid], self.exp["profiles"][self.PREDECESSOR[pid]]
+            differ = {k for k in new.keys() | old.keys() if new.get(k) != old.get(k)}
+            self.assertEqual(differ, {"version_pattern", "llama_cpp_build", "notes"} | pins, pid)
+
+    def test_the_bounds_b13494_moved(self):
+        """Read from the stage's load log: b13494 lowers Qwen-VL's default cap to 2116 and muse-glimmer's to 1024, so
+        the fork passes --image-max-tokens for both. qwen35 already passed its min, so both of its bounds are flags
+        now (no custom_bounds line); muse-glimmer gets no floor, so only its max is."""
+        g21, g25 = self.exp["expect"]["metal-0-40-21"], self.exp["expect"]["metal-0-40-25"]
+        self.assertEqual(g21["qwen35"].get("custom_bounds"), ["min"])
+        self.assertNotIn("custom_bounds", g25["qwen35"])
+        self.assertEqual(g21["muse-glimmer"].get("custom_bounds"), [])
+        self.assertEqual(g25["muse-glimmer"].get("custom_bounds"), ["max"])
 
 
 class TestMetalProfilesForTheV0416Fold(unittest.TestCase):
@@ -2197,11 +2427,11 @@ class TestMetalProfilesForTheV0413Fold(unittest.TestCase):
 
 class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
     """ADR 0011 and ADR 0032 on gfx1151. The v0.40.5 fold (#498) moves llama.cpp b11351 -> b11669, the v0.40.13
-    fold (#501) moves it on to b11963, the v0.40.16 fold (#508) to b12177, the v0.40.19 fold (#517) to b12734 and the
-    v0.40.21 fold (#523) to b12973, so each lineage gets its own profile: rocm7-0-40-5 (measured on
-    0.40.3-dynres-17-g3a80cc3), rocm7-0-40-13 (0.40.3-dynres-21-g833a5d2), rocm7-0-40-16 (0.40.13-dynres-8-ga774f7a),
-    rocm7-0-40-19 (0.40.16-dynres-7-gf63bedd) and rocm7-0-40-21 (0.40.19-dynres-5-g163369c), all through run-local
-    expectations copies.
+    fold (#501) moves it on to b11963, the v0.40.16 fold (#508) to b12177, the v0.40.19 fold (#517) to b12734, the
+    v0.40.21 fold (#523) to b12973 and the v0.40.25 fold (#540) to b13494, so each lineage gets its own profile:
+    rocm7-0-40-5 (measured on 0.40.3-dynres-17-g3a80cc3), rocm7-0-40-13 (0.40.3-dynres-21-g833a5d2), rocm7-0-40-16
+    (0.40.13-dynres-8-ga774f7a), rocm7-0-40-19 (0.40.16-dynres-7-gf63bedd), rocm7-0-40-21 (0.40.19-dynres-5-g163369c)
+    and rocm7-0-40-25 (0.40.21-dynres-13-g23af686), all through run-local expectations copies.
 
     The folds' interim stamps (0.40.3-dynres-N) cannot be told from v0.40.3 builds by version alone, so rocm7-0-40-2
     keeps them; payload_pin is what stops a newer payload from passing there. The CUDA host's sibling is
@@ -2209,17 +2439,18 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
     """
 
     PIN = {"rocm7-0-40-5": "620d2225c", "rocm7-0-40-13": "39febd2ad", "rocm7-0-40-16": "6c01da627",
-           "rocm7-0-40-19": "52f6e0247", "rocm7-0-40-21": "59b716523"}
+           "rocm7-0-40-19": "52f6e0247", "rocm7-0-40-21": "59b716523", "rocm7-0-40-25": "22089e2be"}
     PREDECESSOR = {"rocm7-0-40-5": "rocm7-0-40-2", "rocm7-0-40-13": "rocm7-0-40-5", "rocm7-0-40-16": "rocm7-0-40-13",
-                   "rocm7-0-40-19": "rocm7-0-40-16", "rocm7-0-40-21": "rocm7-0-40-19"}
+                   "rocm7-0-40-19": "rocm7-0-40-16", "rocm7-0-40-21": "rocm7-0-40-19", "rocm7-0-40-25": "rocm7-0-40-21"}
     MEASURED_ON = {"rocm7-0-40-5": "2026-11-03", "rocm7-0-40-13": "2026-11-03", "rocm7-0-40-16": "2026-11-14",
-                   "rocm7-0-40-19": "2026-12-02", "rocm7-0-40-21": "2026-12-05"}
+                   "rocm7-0-40-19": "2026-12-02", "rocm7-0-40-21": "2026-12-05", "rocm7-0-40-25": "2026-12-20"}
     ADMIT = {
         "rocm7-0-40-5": ("0.40.5-dynres-0-gabcdef0", "0.40.5-dynres-3-g1234567", "0.40.5-dynres.1-0-gabcdef0"),
         "rocm7-0-40-13": ("0.40.13-dynres-0-gabcdef0", "0.40.13-dynres-3-g1234567", "0.40.13-dynres.1-0-gabcdef0"),
         "rocm7-0-40-16": ("0.40.16-dynres-0-gabcdef0", "0.40.16-dynres-3-g1234567", "0.40.16-dynres.1-0-gabcdef0"),
         "rocm7-0-40-19": ("0.40.19-dynres-0-gabcdef0", "0.40.19-dynres-3-g1234567", "0.40.19-dynres.1-0-gabcdef0"),
         "rocm7-0-40-21": ("0.40.21-dynres-0-gabcdef0", "0.40.21-dynres-3-g1234567", "0.40.21-dynres.1-0-gabcdef0"),
+        "rocm7-0-40-25": ("0.40.25-dynres-0-gabcdef0", "0.40.25-dynres-3-g1234567", "0.40.25-dynres.1-0-gabcdef0"),
     }
     REJECT = (
         "0.40.3-dynres-17-g3a80cc3",       # the v0.40.5 fold's interim build: rocm7-0-40-2 claims it
@@ -2229,7 +2460,9 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
         "0.40.14-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
         "0.40.17-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
         "0.40.20-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
-        "0.40.22-dynres-0-gabcdef0",       # the next upstream release: measure first
+        "0.40.22-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
+        "0.40.24-dynres-0-gabcdef0",       # an upstream release no fold of ours took: measure first
+        "0.40.26-dynres-0-gabcdef0",       # the next upstream release: measure first
     )
 
     @classmethod
@@ -2258,6 +2491,8 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
         self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.16-dynres-7-gf63bedd")[0], "rocm7-0-40-16")
         # and the v0.40.21 fold's on the v0.40.19 lineage, so rocm7-0-40-19 keeps it (its pin rejects b12973)
         self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.19-dynres-5-g163369c")[0], "rocm7-0-40-19")
+        # and the v0.40.25 fold's on the v0.40.21 lineage, so rocm7-0-40-21 keeps it (its pin rejects b13494)
+        self.assertEqual(preflight.resolve_profile(self.exp, "rocm7", "0.40.21-dynres-13-g23af686")[0], "rocm7-0-40-21")
 
     def test_the_payload_pins(self):
         for pid, pin in self.PIN.items():
@@ -2267,6 +2502,17 @@ class TestRocm7ProfilesForTheV0405AndV0413Folds(unittest.TestCase):
     def test_nemotron_keeps_no_custom_bounds(self):
         for pid in self.PIN:
             self.assertNotIn("custom_bounds", self.exp["expect"][pid]["nemotron_h_omni"], pid)
+
+    def test_qwen35_sets_both_bounds_since_the_v0_40_25_fold(self):
+        """The fork passes --image-max-tokens for the Qwen family since b13494. With the older row, payload_proof finds
+        no matching load on a correct build (seen 2026-12-20); without a custom_bounds line it requires both flags."""
+        for pid in self.PIN:
+            row = self.exp["expect"][pid]["qwen35"]
+            if pid == "rocm7-0-40-25":
+                self.assertNotIn("custom_bounds", row, pid)
+            else:
+                self.assertEqual(row["custom_bounds"], ["min"], pid)
+            self.assertEqual((row["image_min_pixels"], row["image_max_pixels"]), (1048576, 4194304), pid)
 
     def test_rows_equal_the_previous_payloads(self):
         """Measured, and byte-identical to the predecessors': a split is a finding, not a typo to align."""
@@ -3349,6 +3595,15 @@ class TestNativeLinuxRoutes(unittest.TestCase):
             self.fake_mlx_payload(d, "0.32.2-65-g59d600b")
             self.assertEqual(probes.mlx_version_in(os.path.join(d, "mlx_cuda_v13", "libmlx.so")),
                              "0.32.2-65-g59d600b")
+
+    def test_the_library_read_keeps_the_dirty_and_carry_suffixes(self):
+        """The fallback used to stop at the -g<sha>, so a -dirty library read
+        as the bare pin and passed. The suffix is part of the identity."""
+        for version in ("0.32.5-48-g6a4891e-dirty", "0.32.5-48-g6a4891e-carry.da003eda"):
+            with tempfile.TemporaryDirectory() as d:
+                self.fake_mlx_payload(d, version)
+                self.assertEqual(probes.mlx_version_in(
+                    os.path.join(d, "mlx_cuda_v13", "libmlx.so")), version)
 
     def test_a_library_without_a_version_is_none_not_a_guess(self):
         with tempfile.TemporaryDirectory() as d:

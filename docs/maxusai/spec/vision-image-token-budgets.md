@@ -53,9 +53,18 @@ payload, not of the arch — recorded in the table rather than silently tolerate
 | `modelArch` | flags | effective budget | consumed by |
 |---|---|---|---|
 | `gemma4` | max from `api.Options`, defaults **70 / 1120** ([ADR 0008](../adr/0008-gemma4-budget-fill-restores-1120.md)); min is a no-op on the 004 payload | ladder rung ≤ max, grid fills it | gemma4v projector + `llama/compat/004` budget-fill (snap to ladder, scale up/down, `PAD_NONE`) |
-| `qwen2vl`, `qwen25vl`, `qwen3vl`, `qwen3vlmoe`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024` | 1,024 … 4,096 | `PROJECTOR_TYPE_QWEN3VL`, `set_limit_image_tokens(8, 4096)` with the floor raised |
+| `qwen2vl`, `qwen25vl`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024 --image-max-tokens 4096` (fixed) | 1,024 … 4,096 | `PROJECTOR_TYPE_QWEN3VL` (`QWEN2VL`/`QWEN25VL` for the first two), `set_limit_image_tokens(8, 4096)` with the floor raised |
+| `qwen3vl`, `qwen3vlmoe` | `--image-min-tokens 1024 --image-max-tokens 16384` (fixed) | 1,024 … 16,384 | `PROJECTOR_TYPE_QWEN3VL`; 16,384 is what the served files declare (`vision.longest_edge`) |
 | `nemotron_h_omni` | min/max from `api.Options`, defaults 256 / 3328 | 256 … 3,328 with compat/002; exactly 256, flags inert, without it | `PROJECTOR_TYPE_NEMOTRON_V2_VL` as patched (ADR 0001) |
-| `mistral3`, `glmocr`, `llama4`, `deepseekocr`, all others | none | projector default / structural | — |
+| `qwen4exp`, `glmocr`, `muse-glimmer` | `--image-max-tokens 4096` (fixed) | the projector's own floor … 4,096 | `set_limit_image_tokens` in each projector |
+| `gemma-embedding2` | `--image-min-tokens 280 --image-max-tokens 280` (fixed) | 280 | a Gemma 4 projector; upstream's rule |
+| `mistral3`, `llama4`, `deepseekocr`, all others | none | projector default / structural | — |
+
+**The fixed maximums date from the v0.40.25 fold.** Since b13494, llama.cpp caps an
+image at a lower default (2,116 tokens for the Qwen family) unless
+`--image-max-tokens` is passed, so the fork passes the ceiling each arch was served at
+before. Older builds passed the Qwen family only the floor. See
+[the fold record](../tasks/upstream-sync-0.40.25.md), "Image token caps".
 
 `qwen35` and `qwen35moe` are in the Qwen row because `llama/compat`'s
 `handle_qwen35_like_clip()` sets `clip.projector_type = "qwen3vl_merger"`, so they
@@ -162,7 +171,8 @@ two-image prefix method itself: prefix 13, text-only 13, so the offset is direct
 **0** rather than deduced from grid arithmetic. The family's window measured
 1,024 … 4,096 tokens exactly as §2 states — `image_min_pixels` 1,048,576 and
 `image_max_pixels` 4,194,304 at stride 32, with only the min logged
-`(custom value)` since `--image-max-tokens` is not passed to this family. Ladder
+`(custom value)` since `--image-max-tokens` was not passed to this family then (it is
+since the v0.40.25 fold, so both bounds log as custom). Ladder
 and provenance are in `[expect.cuda-dynres-903.qwen35]`.
 
 | image | without floor | with `--image-min-tokens 1024` |

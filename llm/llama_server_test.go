@@ -156,7 +156,7 @@ func TestContextShiftPromptLimit(t *testing.T) {
 func TestLlamaServerCompletionSSEParsing(t *testing.T) {
 	// Simulate llama-server SSE streaming response
 	sseLines := []string{
-		`data: {"content":"Hello","stop":false,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":1,"predicted_ms":9.1}}`,
+		`data: {"content":"Hello","stop":false,"error":null,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":1,"predicted_ms":9.1}}`,
 		``,
 		`:`,
 		`data: {"content":" world","stop":false,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":2,"predicted_ms":20.3}}`,
@@ -251,6 +251,105 @@ func TestLlamaServerCompletionSSEParsing(t *testing.T) {
 	}
 	if responses[2].EvalCount != 2 {
 		t.Errorf("EvalCount = %d, want 2", responses[2].EvalCount)
+	}
+}
+
+func TestLlamaServerStreamFailure(t *testing.T) {
+	streams := []struct {
+		name  string
+		path  string
+		chunk string
+	}{
+		{"completion", "/completion", `{"content":"partial","stop":false}`},
+		{"chat", "/v1/chat/completions", `{"choices":[{"delta":{"content":"partial"}}]}`},
+	}
+	cases := []struct {
+		name    string
+		event   string
+		wantErr string
+		cancel  bool
+	}{
+		{"compute failure", `{"error":{"message":"Compute error."}}`, "Compute error.", false},
+		{"string error", `{"error":"grammar stack is empty"}`, "grammar stack is empty", false},
+		{"missing final chunk", "", "llama-server stream ended without a final response", false},
+		{"canceled between events", "", "", true},
+	}
+
+	for _, stream := range streams {
+		for _, tc := range cases {
+			t.Run(stream.name+"/"+tc.name, func(t *testing.T) {
+				streamFinished := make(chan struct{})
+				mux := http.NewServeMux()
+				mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"status":"ok"}`)
+				})
+				mux.HandleFunc(stream.path, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if tc.cancel {
+						// Leave the separator pending so the next Scan must read the body.
+						fmt.Fprintf(w, "data: %s\n", stream.chunk)
+						w.(http.Flusher).Flush()
+						<-streamFinished
+						return
+					}
+					fmt.Fprintf(w, "data: %s\n\n", stream.chunk)
+					if tc.event != "" {
+						fmt.Fprintf(w, "data: %s\n\n", tc.event)
+					}
+				})
+				srv := httptest.NewServer(mux)
+				defer srv.Close()
+				defer close(streamFinished)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+
+				status := &StatusWriter{}
+				status.SetLastError("out of memory")
+				runner := &llamaServerRunner{
+					port:    srv.Listener.Addr().(*net.TCPAddr).Port,
+					cmd:     fakeRunningCmd(),
+					sem:     semaphore.NewWeighted(1),
+					status:  status,
+					options: api.Options{Runner: api.Runner{NumCtx: 2048}},
+				}
+
+				var content []string
+				var done bool
+				collect := func(text string, final bool) {
+					content = append(content, text)
+					done = done || final
+					if tc.cancel {
+						cancel()
+					}
+				}
+				var err error
+				if stream.name == "completion" {
+					err = runner.Completion(ctx, CompletionRequest{Prompt: "test"}, func(cr CompletionResponse) {
+						collect(cr.Content, cr.Done)
+					})
+				} else {
+					err = runner.Chat(ctx, ChatRequest{
+						Messages: []api.Message{{Role: "user", Content: "test"}},
+					}, func(cr ChatResponse) {
+						collect(cr.Message.Content, cr.Done)
+					})
+				}
+				wantErr := tc.wantErr
+				if tc.event != "" {
+					wantErr = "llama-server " + stream.name + " error: " + wantErr
+				}
+				if tc.cancel {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("error = %v, want context.Canceled", err)
+					}
+				} else if err == nil || err.Error() != wantErr {
+					t.Fatalf("error = %v, want %q", err, wantErr)
+				}
+				if done || !slices.Equal(content, []string{"partial"}) {
+					t.Fatalf("content = %q, done = %t; want partial output without a final callback", content, done)
+				}
+			})
+		}
 	}
 }
 
@@ -1597,7 +1696,7 @@ func TestVisionServerArgs(t *testing.T) {
 		{
 			name: "qwen2vl",
 			arch: "qwen2vl",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
 		},
 		{
 			name: "gemma4 defaults (unset opts fall back)",
@@ -1624,29 +1723,33 @@ func TestVisionServerArgs(t *testing.T) {
 		{
 			name: "qwen25vl",
 			arch: "qwen25vl",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
 		},
 		{
+			// The file's own ceiling (16777216 px = 16384 tokens), which compat
+			// passes to the projector and b13494's default cap would cut to 2116.
 			name: "qwen3vl",
 			arch: "qwen3vl",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "16384"},
 		},
 		{
+			// The file's own ceiling (16777216 px = 16384 tokens), which compat
+			// passes to the projector and b13494's default cap would cut to 2116.
 			name: "qwen3vlmoe",
 			arch: "qwen3vlmoe",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "16384"},
 		},
 		{
 			// Loads as PROJECTOR_TYPE_QWEN3VL via handle_qwen35_like_clip()'s
 			// clip.projector_type = "qwen3vl_merger", so it needs the same floor.
 			name: "qwen35",
 			arch: "qwen35",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
 		},
 		{
 			name: "qwen35moe",
 			arch: "qwen35moe",
-			want: []string{"--image-min-tokens", "1024"},
+			want: []string{"--image-min-tokens", "1024", "--image-max-tokens", "4096"},
 		},
 		{
 			// With llama/compat/002-llama-cpp-nemotron-dynres.patch the projector
@@ -1708,6 +1811,28 @@ func TestVisionServerArgs(t *testing.T) {
 			arch: "nemotron_h_omni",
 			opts: api.Options{Runner: api.Runner{ImageMinTokens: 3500, ImageMaxTokens: 0}},
 			want: []string{"--image-min-tokens", "3328", "--image-max-tokens", "3328"},
+		},
+		{
+			// llama.cpp's default cap (b13494) is below what these projectors
+			// allow; the fork passes their own ceiling and no floor.
+			name: "qwen4exp",
+			arch: "qwen4exp",
+			want: []string{"--image-max-tokens", "4096"},
+		},
+		{
+			name: "glmocr",
+			arch: "glmocr",
+			want: []string{"--image-max-tokens", "4096"},
+		},
+		{
+			name: "muse-glimmer",
+			arch: "muse-glimmer",
+			want: []string{"--image-max-tokens", "4096"},
+		},
+		{
+			name: "embeddinggemma-2",
+			arch: "gemma-embedding2",
+			want: []string{"--image-min-tokens", "280", "--image-max-tokens", "280"},
 		},
 		{
 			name: "other model",
@@ -1831,6 +1956,23 @@ func TestMaxImageTokens(t *testing.T) {
 			name: "qwen35",
 			arch: "qwen35",
 			want: 4098,
+		},
+		{
+			// qwen3vl and qwen3vlmoe keep their files' 16384-token ceiling.
+			name: "qwen3vl",
+			arch: "qwen3vl",
+			want: 16386,
+		},
+		{
+			name: "qwen3vlmoe",
+			arch: "qwen3vlmoe",
+			want: 16386,
+		},
+		{
+			name: "qwen3vl ignores ImageMaxTokens",
+			arch: "qwen3vl",
+			opts: api.Options{Runner: api.Runner{ImageMaxTokens: 64}},
+			want: 16386,
 		},
 		{
 			// The qwen ceiling is not tunable via ImageMaxTokens.
@@ -1983,6 +2125,12 @@ func TestImageTokensForSize(t *testing.T) {
 		{name: "qwen35 1920x1080", arch: "qwen35", w: 1920, h: 1080, want: 2042, wantOK: true},
 		{name: "qwen35 1568x1568", arch: "qwen35", w: 1568, h: 1568, want: 2403, wantOK: true},
 		{name: "qwen35 3000x2000", arch: "qwen35", w: 3000, h: 2000, want: 4058, wantOK: true},
+		// 3840x2160 on gfx1151 (2026-12-20): prompt_eval_count less the 66 text tokens was 4082 at the 4096 cap
+		// and 8162 at 16384, the ceiling qwen3vl and qwen3vlmoe keep. Under both caps they count as qwen35 does.
+		{name: "qwen35 3840x2160", arch: "qwen35", w: 3840, h: 2160, want: 4082, wantOK: true},
+		{name: "qwen3vl 3840x2160", arch: "qwen3vl", w: 3840, h: 2160, want: 8162, wantOK: true},
+		{name: "qwen3vlmoe 3840x2160", arch: "qwen3vlmoe", w: 3840, h: 2160, want: 8162, wantOK: true},
+		{name: "qwen3vlmoe 1920x1080", arch: "qwen3vlmoe", w: 1920, h: 1080, want: 2042, wantOK: true},
 		// qwen25vl: same budget on a 28px grid (patch 14 × merge 2).
 		{name: "qwen25vl 640x480", arch: "qwen25vl", w: 640, h: 480, want: 1038, wantOK: true},
 		{name: "qwen25vl 1920x1080", arch: "qwen25vl", w: 1920, h: 1080, want: 2693, wantOK: true},
@@ -2001,6 +2149,9 @@ func TestImageTokensForSize(t *testing.T) {
 		{name: "nemotron 1568x1568", arch: "nemotron_h_omni", w: 1568, h: 1568, want: 2403, wantOK: true},
 		{name: "nemotron 3000x2000", arch: "nemotron_h_omni", w: 3000, h: 2000, want: 3292, wantOK: true},
 		{name: "nemotron ceiling-exact 2048x1664", arch: "nemotron_h_omni", w: 2048, h: 1664, want: 3330, wantOK: true},
+		// llama.cpp's limit_long_edge (b13494): the short edge cannot go below one
+		// token, so the long edge is cut to the budget.
+		{name: "nemotron very thin 200000x10", arch: "nemotron_h_omni", w: 200000, h: 10, want: 3330, wantOK: true},
 		{name: "nemotron upscaled to floor 320x240", arch: "nemotron_h_omni", w: 320, h: 240, want: 268, wantOK: true},
 		{
 			name: "nemotron custom ceiling 3000x2000",
@@ -3041,6 +3192,7 @@ func TestVisionBudgetArch(t *testing.T) {
 	}{
 		{"nemotron_h_moe", "nemotron_v2_vl", "nemotron_h_omni"},
 		{"nemotron_h", "nemotron_v2_vl", "nemotron_h_omni"},
+		{"nemotron_h_moe", "nemotron_omni", "nemotron_h_omni"},
 		{"nemotron_h_moe", "", "nemotron_h_moe"},
 		{"nemotron_h_omni", "", "nemotron_h_omni"},
 		{"gemma4", "", "gemma4"},
@@ -5829,6 +5981,25 @@ func TestRunnerDeviceLogNamesFromDevicesEnv(t *testing.T) {
 				if got[gpu.DeviceID] != tt.want[i] {
 					t.Errorf("%s (env %v) = %q, want %q", gpu.Name, env, got[gpu.DeviceID], tt.want[i])
 				}
+			}
+		})
+	}
+}
+
+func TestLlamaServerPreservesNestedToolHistory(t *testing.T) {
+	for _, arguments := range []string{`{"query":"example"}`, `{"box":{"z":1,"a":2},"rows":[{"y":3,"b":4}]}`} {
+		t.Run(arguments, func(t *testing.T) {
+			var args api.ToolCallFunctionArguments
+			if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+				t.Fatal(err)
+			}
+			m, err := llamaServerChatMessage(Message{Role: "assistant", ToolCalls: []api.ToolCall{{ID: "one", Function: api.ToolCallFunction{Name: "edit", Arguments: args}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := m["tool_calls"].([]llamaServerChatToolCall)
+			if len(got) != 1 || got[0].Function.Arguments != arguments {
+				t.Fatalf("prepared tool history = %#v, want %s", got, arguments)
 			}
 		})
 	}

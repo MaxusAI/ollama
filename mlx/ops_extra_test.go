@@ -176,3 +176,56 @@ func testDequantizeGlobalScale(t *mlxthreadtest.T) {
 		}
 	}
 }
+
+// MLX's quantized_matmul applies a scalar nvfp4 global scale inside its kernel
+// and divides it by Nvfp4MaxProduct; this fork stores the checkpoint's own
+// multiplier (ADR 0039). Passed on unconverted it would shrink every dense
+// nvfp4 output 2688-fold, so hold the native path and the wrapper's fallback
+// for other shapes to the unscaled product times the stored multiplier.
+func TestQuantizedMatmulNativeGlobalScale(t *testing.T) {
+	withMLXThread(t, func(t *mlxthreadtest.T) {
+		const rows, cols, group = 4, 64, 16
+		packed := make([]uint32, rows*cols/8)
+		for i := range packed {
+			for j := range 8 {
+				packed[i] |= uint32((i*8+j*3)%16) << (4 * j)
+			}
+		}
+		scaleBits := make([]uint8, rows*(cols/group))
+		for i := range scaleBits {
+			scaleBits[i] = uint8((i%4 + 6) << 3)
+		}
+		weight := FromValues(packed, rows, cols/8)
+		scales := FromValues(scaleBits, rows, cols/group)
+		xValues := make([]float32, cols)
+		for i := range xValues {
+			xValues[i] = float32(i%5-1) / 8
+		}
+		x := FromValues(xValues, 1, cols).AsType(DTypeBFloat16)
+		multiply := func(scale *Array) []float32 {
+			out := QuantizedMatmul(x, weight, scales, nil, true, group, 4, "nvfp4", scale).AsType(DTypeFloat32)
+			Eval(out)
+			return out.Floats()
+		}
+
+		base := multiply(nil)
+		for name, multipliers := range map[string][]float32{
+			"scalar, native":    {0.75},
+			"per row, fallback": {0.5, 0.75, 1.25, 1.5},
+		} {
+			got := multiply(FromValues(multipliers, len(multipliers)))
+			if len(got) != rows {
+				t.Fatalf("%s: %d outputs, want %d", name, len(got), rows)
+			}
+			for i := range got {
+				want := base[i] * multipliers[i%len(multipliers)]
+				if want == 0 {
+					t.Fatalf("%s: output %d is zero without a scale; the fixture proves nothing", name, i)
+				}
+				if math.Abs(float64(got[i]-want)) > 0.02*math.Abs(float64(want)) {
+					t.Errorf("%s: output %d = %v, want %v", name, i, got[i], want)
+				}
+			}
+		}
+	})
+}

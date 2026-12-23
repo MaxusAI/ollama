@@ -1,8 +1,8 @@
 diff --git a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
-index c69930f85..5912f577e 100644
+index eabda6d6c..987b01933 100644
 --- a/tools/mtmd/mtmd-image.cpp
 +++ b/tools/mtmd/mtmd-image.cpp
-@@ -160,6 +160,45 @@ struct img_tool {
+@@ -232,6 +232,45 @@ struct img_tool {
          return {w_bar, h_bar};
      }
  
@@ -48,7 +48,7 @@ index c69930f85..5912f577e 100644
      // draw src image into dst image at offset (offset_x, offset_y)
      static void composite(mtmd_image_u8 & dst, const mtmd_image_u8 & src, int offset_x, int offset_y) {
          if (src.is_placeholder()) {
-@@ -796,10 +835,14 @@ mtmd_image_size mtmd_image_preprocessor_dyn_size::get_target_size(const mtmd_hpa
+@@ -868,10 +907,14 @@ mtmd_image_size mtmd_image_preprocessor_dyn_size::get_target_size(const mtmd_hpa
      GGML_ASSERT(hparams.image_min_pixels > 0 && hparams.image_max_pixels > 0);
      // the original pixtral model doesn't have n_merge
      const int cur_merge = hparams.n_merge;
@@ -65,13 +65,13 @@ index c69930f85..5912f577e 100644
              /* max_pixels      */ hparams.image_max_pixels,
              /* longest_edge    */ 0,
 diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
-index 8d1e1e898..f2dc878d1 100644
+index c85bde8d6..a6859dbba 100644
 --- a/tools/mtmd/mtmd-model.cpp
 +++ b/tools/mtmd/mtmd-model.cpp
-@@ -658,6 +658,18 @@ struct mtmd_model_loader {
+@@ -691,6 +691,18 @@ struct mtmd_model_loader {
                          }
                          hparams.set_limit_image_tokens(70, 1120);
-                         hparams.set_warmup_n_tokens(256); // avoid OOM on warmup
+                         hparams.set_default_max_tokens(280); // max_soft_tokens of the HF processor
 +                        // Gemma 4's reference preprocessor (HF transformers
 +                        // image_processing_gemma4.py) always scales the image -- up or
 +                        // down -- so the 48-aligned patch grid fills the requested
@@ -88,10 +88,10 @@ index 8d1e1e898..f2dc878d1 100644
  
                  case PROJECTOR_TYPE_GEMMA3NV:
 diff --git a/tools/mtmd/mtmd-model.h b/tools/mtmd/mtmd-model.h
-index 10c3154e8..6b9c35538 100644
+index 7dcec8577..83cb4f076 100644
 --- a/tools/mtmd/mtmd-model.h
 +++ b/tools/mtmd/mtmd-model.h
-@@ -91,6 +91,12 @@ struct mtmd_hparams {
+@@ -93,6 +93,12 @@ struct mtmd_hparams {
      bool image_round_half_even = false;    // smart_resize rounds .5 to even, like Python round() in the HF processor
      bool image_floor_before_align = false;
      std::array<uint8_t, 3> image_pad_color = {0, 0, 0};
