@@ -1,0 +1,76 @@
+# TASK: fold upstream v0.40.26
+
+Upstream [v0.40.26](https://github.com/ollama/ollama/releases/tag/v0.40.26) folds onto `main` at `2970cece9`: the
+v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (#547).
+- **Size:** v0.40.25..v0.40.26 is 19 commits, 197 files, +34,893/−3,512. Most of it is a native agent for `ollama run -x`
+  in `cmd/`, which the server does not use.
+- **Where:** branch `task/upstream-sync-0.40.26`, on the CUDA host (`ai-server/mlx-cuda`).
+- **What upstream brings for this fork's servers:**
+  - tool calls: blank arguments are accepted (#20595), large whole numbers are no longer rounded, and Muse Glimmer's
+    tool-call parser and renderer are rewritten (#20855, #20728);
+  - images reach llama-server in the order the prompt shows them, where a renderer can move messages;
+  - NemoChonk follow-ups, and a fix for an MLX conversation cache that had to go back further than its neighbours;
+  - an MLX runner built for CUDA refuses to start without a visible GPU.
+
+## Status (updated 2026-12-29)
+
+| gate | state |
+|---|---|
+| 1, the merge | **done**. 9 conflicted files, and two breaks that git did not flag, below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (the MLX tests skip there; `mlxtest-0426.sh` runs them on the image) |
+| 2, docs and paths | **clean** |
+| 3, the patch series | **applies**: all nine patches, upstream's new one included, apply in order to a fresh b13665 (`868803eb5`) with plain `git apply`. 903 gains one line. Its compile gate passes on sm_75 and sm_120a, with the mutation firing in all five CUDA tables (`tasks/mmq-compile-0426.sh`) |
+| 903 guard-page gate | to run (`tasks/mmq-0426-gate.sh`) |
+| 4, image | to build (`tasks/build-0426.sh`) |
+| MLX tests | to run (`tasks/mlxtest-0426.sh`) |
+| 5, canary and preflight | to run (`tasks/canary-0426.sh`) |
+| 6, campaigns | to run (`tasks/gate6-0426.sh`), with 1,000 JPEG OCRBench rows per model |
+| Metal, gfx1151 | to run |
+
+## Native inputs
+
+| input | v0.40.25 fold | v0.40.26 |
+|---|---|---|
+| `LLAMA_CPP_VERSION` | b13494 (`22089e2be`) | **b13665** (`868803eb5`) |
+| `MLX_VERSION` | `30cf178b` | unchanged |
+| `MLX_C_VERSION` | `3a683463` | unchanged |
+
+**llama.cpp b13494..b13665** is 171 commits: 4 touch `tools/mtmd`, 25 `ggml-cuda`. Those that can move what the fork
+serves:
+
+| commit | what it changes | what checks it |
+|---|---|---|
+| af0cdb0a1 (#35021), 517de4be6, 38551e82b, f9e6c2572 | a new engine splits text before tokenizing, with fixes for some vocabularies | token ids, old payload against new, on every served GGUF: **no gate had this** |
+| a902b6a89 (#35117) | the exact GELU loses less precision for negative inputs | the vision cells and OCRBench |
+| d2413cefa (#33995) | the CUDA mma flash-attention kernel, Turing and newer | gemma4's loop gate |
+| 7e9975545 (#35055) | how mtmd hands image embeddings to the language model | the token ladders and the vision cells |
+| 8f3abefc7 (#26460) | the KV cache is created again when flash attention turns out to be off | memory at load, in the canary |
+| 00756dea4 (#35567) | batches with unaligned pointers skip a cuBLAS call | speed with several requests at once. Upstream reports a slowdown, fixed after this pin in b13731 (#35989) |
+| 2cd6e67b0 (#35431) | a fifth CUDA MMQ config table | 903's guard, extended |
+
+## Merged cleanly, and wrong for this fork
+
+| code | as merged | fixed |
+|---|---|---|
+| `llm/llama_server.go`, upstream's new error for media in a tokenized prompt | does not compile: the fork's function returns a result too | returns both |
+| the rewritten Glimmer parser puts a blank line between two messages with content. The two-pass think+format flow drops the start of pass one's answer and generates it again, with the same parser | a formatted answer can start with a blank line, or with half a tag that pass one had begun | `StartAnswer` starts the parser again inside the answer. `TestGlimmerStartAnswerDropsPassOne` fails without it, in three of five cases, and `TestThinkFormatGlimmerTwoPassThinkingOn` found it |
+
+## The merge
+
+`git merge v0.40.26` onto `2970cece9`: 9 content conflicts.
+
+- `mlxrunner/scheduler.go`, `runner.go`: upstream moves the loop to `(*batchScheduler).run`. The fork's panic recovery
+  moves with it, and so does the drain in `Run` that lets the callers read the error. The fork's tests call the new
+  method.
+- `model/parsers/glimmer.go`, `glimmer_test.go`, `parsers_test.go`: upstream's. The rewrite covers both of the fork's
+  earlier fixes ([retirement register](../retirement-register.md)); the fork's tests for them stay.
+- `server/routes.go`: the fork's two-pass version of the chat handler, with upstream's notice to the parser that the
+  token limit ended the response.
+- `model/parsers/parsers.go`, `server/prompt_test.go`, `llama/compat/README.md`: both sides' additions.
+
+`llama/compat` now has two patches numbered 002: the fork's nemotron one, and upstream's `002-vulkan-rdna2-flash-attn`,
+which touches only the Vulkan backend.
+
+## To check on the new build
+
+- Both tool-call bugs that the maintainer left for this release: a tool call with blank arguments no longer returns
+  HTTP 400, and 9007199254740993 comes back unrounded.
