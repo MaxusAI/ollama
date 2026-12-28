@@ -3,6 +3,10 @@ package mlxrunner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +26,7 @@ func runPanicking(t *testing.T, r *Runner, fail func()) error {
 	r.Requests = make(chan queuedRequest, 1)
 	r.Requests <- panickingRequest{fail: fail}
 	done := make(chan error, 1)
-	go func() { done <- r.runBatchRequests(context.Background()) }()
+	go func() { done <- r.runBatchRequests(context.Background(), nil) }()
 	select {
 	case err := <-done:
 		return err
@@ -79,7 +83,7 @@ func TestSchedulerCancellationIsNotFatal(t *testing.T) {
 	r := &Runner{Requests: make(chan queuedRequest)}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := r.runBatchRequests(ctx)
+	err := r.runBatchRequests(ctx, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -104,5 +108,64 @@ func TestReportFatalDeliversToAdmittedCallers(t *testing.T) {
 	}
 	if slot.request != nil {
 		t.Error("the slot must be released")
+	}
+}
+
+// Run must let admitted handlers write a fatal error before it cancels them
+// and closes their connections, or the client sees a dropped connection
+// instead of the reason.
+func TestRunDrainsHandlersAfterFatal(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+
+	r := &Runner{Requests: make(chan queuedRequest)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("POST /completion", func(w http.ResponseWriter, req *http.Request) {
+		r.Requests <- panickingRequest{fail: func() { panic("mlx: shape mismatch") }}
+		// The scheduler has failed by now; a slow reader still gets its answer.
+		select {
+		case <-req.Context().Done():
+		case <-time.After(200 * time.Millisecond):
+			fmt.Fprint(w, "reported")
+		}
+	})
+	done := make(chan error, 1)
+	go func() { done <- r.Run(context.Background(), nil, host, port, mux) }()
+
+	url := "http://" + net.JoinHostPort(host, port)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		resp, err := http.Get(url + "/health")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runner did not start: %v", err)
+		}
+	}
+	resp, err := http.Post(url+"/completion", "application/json", nil)
+	if err != nil {
+		t.Fatalf("the connection closed before the handler answered: %v", err)
+	}
+	defer resp.Body.Close()
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "reported" {
+		t.Fatalf("body = %q, error %v; want the handler's answer", body, err)
+	}
+	select {
+	case err := <-done:
+		var fatal fatalRunnerError
+		if !errors.As(err, &fatal) {
+			t.Fatalf("Run returned %v, want the fatal error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not stop after a fatal error")
 	}
 }

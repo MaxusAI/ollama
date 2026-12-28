@@ -15,7 +15,8 @@ from probes import (ProbeError, TENSOR_ENV_VARS, TENSOR_MARKER,
                     root_runnable,
                     metal_tensor_discovery, mlx_build_payload, server_env,
                     ladder_image_b64, llama_cpp_build, mlx_build,
-                    mlx_describe_commit, nax_probe, parse_load_segments,
+                    mlx_describe_carry, mlx_describe_commit, nax_probe,
+                    parse_load_segments,
                     parse_pixel_lines, poison_image_b64)
 
 PASS, FAIL, SKIP, NEEDS_BASELINE, ERROR, CONTENTION = (
@@ -871,9 +872,31 @@ def check_mlx_payload_pin(profile, container, since, log_cmd=None, host=None):
                       "profile was measured on a different MLX. Re-measure "
                       "deliberately and add a new profile with provenance (ADR "
                       "0011) — do NOT edit values to go green.")
+    # The commit alone does not name the payload once the fork carries MLX
+    # patches (ADR 0051): the stamp's -carry.<id> does, and the profile records
+    # the id it was measured with as mlx_carry. Both directions fail — patches
+    # the profile never saw, and a profile measured with patches the build lacks.
+    carry, expected_carry = mlx_describe_carry(actual), profile.get("mlx_carry")
+    if carry != expected_carry:
+        have = (f"carries MLX patch set {carry}" if carry
+                else "carries no MLX patches")
+        want = (f"patch set {expected_carry}" if expected_carry
+                else "the unpatched pin")
+        return result(
+            name, FAIL, f"MLX payload {have}; the profile was measured on {want}",
+            expected=(f"{expected} carry.{expected_carry}" if expected_carry
+                      else expected),
+            actual=actual,
+            diagnosis="A carried patch (mlx/compat/mlx*/) changes the MLX "
+                      "payload under an unchanged MLX_VERSION, and the stamp's "
+                      "-carry.<id> names the set. Measure the build that carries "
+                      "it and record the id as mlx_carry in a profile with "
+                      "provenance (ADR 0011, ADR 0051) — do NOT copy an id in "
+                      "to go green.")
+    carried = f", carrying MLX patch set {carry}" if carry else ""
     return result(name, PASS,
-                  f"MLX build {short} matches the measured payload ({actual}), "
-                  f"from {source}",
+                  f"MLX build {short} matches the measured payload ({actual}"
+                  f"{carried}), from {source}",
                   expected=expected, actual=actual)
 
 
@@ -1004,11 +1027,11 @@ def check_payload_proof(expect, arch, container, since, log_cmd=None):
 
     # Which bounds this arch's flags actually set. Both, for the arches whose
     # visionServerArgs case passes --image-min-tokens AND --image-max-tokens
-    # (gemma4, nemotron_h_omni). The qwen VL family passes only the min: its max
-    # is llama.cpp's structural set_limit_image_tokens(8, 4096) ceiling and is
-    # "not tunable through --image-max-tokens" (llm/llama_server.go, on
-    # qwenVLImageMaxTokens). Demanding "(custom value)" on a bound no flag can
-    # set makes a correct build fail, so the arch declares what to expect.
+    # (gemma4, nemotron_h_omni, and the qwen VL family since the v0.40.25 fold).
+    # Before that fold the qwen VL family passed only the min, and its max was
+    # llama.cpp's own set_limit_image_tokens(8, 4096); its older profiles say
+    # custom_bounds = ["min"]. Demanding "(custom value)" on a bound no flag
+    # sets makes a correct build fail, so the arch declares what to expect.
     #
     # Checked in BOTH directions. A bound declared uncustomised that starts
     # logging as custom means a flag began being passed, which is as much a

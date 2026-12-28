@@ -4,6 +4,7 @@ The README's promise is that every fork delta is "offered upstream where it is u
 here once it lands there". This is the list that makes that checkable at each fold. One row per carried item: what
 retires it, and the test that must pass before it is deleted — deletion is a change like any other and gets a gate.
 Reviewed at every fold; last against upstream v0.34.3 / llama.cpp b10969 (2026-09-24). 908 retired 2026-11-04 at b11963.
+The MLX stop sequences retired 2026-12-20 in the v0.40.25 fold.
 
 ## Retire now, once tested
 
@@ -22,7 +23,6 @@ _Nothing pending. `x/structured` moved to "Already retired" below on 2026-09-17.
 | **`002` nemotron native-aspect dynamic resolution** | ADR 0001 | upstream leaves the fixed 512×512 canvas | `token_ladder`; nemotron bbox cells | fixed canvas in llama.cpp through b10969, where 002 applies clean; upstream's **MLX** nemotron_h is native-aspect since v0.34.3 (#17714), 1024…13312 patches, the same bounds |
 | **ADR 0014's fork-local half**: `growOpeningChunk` and the all-or-nothing match for bidirectional expansions | ADR 0014 | upstream's non-causal boundary work (0.34.1) covers bidirectional expansions | `media_test.go`, the prefix-cache media tests, gemma4 multi-image cells | partly converged: `extendChunk` is upstream's |
 | **MLX admission** (KV priced at the rung, per-arch headroom, refuse/clamp) and the **memory and cache limits** | ADR 0034 | upstream prices KV at admission and exposes the limits | `client_admission_test.go`, `client_budget_test.go`; the OOM ladders | upstream bounds by free memory only; it generates the limit symbols but does not call them |
-| **stop sequences on MLX** | `stopper.go` | upstream's MLX runner honours `stop` | `stopper_test.go` | none upstream |
 | **per-model `kv_cache_type`** | ADR 0005 | upstream adds a per-model option | `llm/kv_cache_type_test.go` | one global env upstream |
 | **llama-server's prompt-cache size**: `prompt_cache_ram`, per model or per request, and the vision harness's default of `0` (`vision-suite/client.py`) | ADR 0047 | upstream passes `--cache-ram`, or adds a per-model option for it | `TestAppendPromptCacheArgs`, `TestSchedNeedsReloadPromptCacheRAM`; the harness's `test_client.py::TestPromptCacheRAM` | upstream passes no `--cache-ram` (2026-10-03) |
 | **scheduler fixes**: `evictAbandoned`, head-of-line, leaf `logMu` | `server/sched.go` | fixed upstream | `sched_test.go`, `sched_headofline_test.go` | fork-only |
@@ -45,6 +45,10 @@ _Nothing pending. `x/structured` moved to "Already retired" below on 2026-09-17.
 
 ## Already retired
 
+- **stop sequences on MLX** (`stopper.go`) — retired 2026-12-20 in the v0.40.25 fold. Upstream's #20051 (v0.40.22)
+  matches `stop` in the runner's detokenizer: it holds back a possible prefix, never sends the stop text, and ends with
+  done reason `stop`. The fork's `TestGenerationOutputStopAndMetrics` passes on it, and that is what the two-pass
+  think+format flow relies on.
 - **compat patch 908** (the gemma4 FA tiling revert: the device half of llama.cpp `ce8caa6e6`, back to b10969's MMA
   configs and tile sizes for head dims 256/512) — retired 2026-11-04 on `main`, after `v0.40.13-dynres`, the last tag that
   carries it, on the maintainer's word ("retire 908 on main"). Carried since the v0.34.4 fold because the retuned tiling

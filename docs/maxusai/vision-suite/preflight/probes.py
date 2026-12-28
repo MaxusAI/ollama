@@ -406,7 +406,10 @@ SLOG_TIME_RE = re.compile(r"\btime=(\S+)")
 # --abbrev=7 --long --dirty --always`. --long guarantees the -g<sha> suffix even
 # at an exact tag, so a MISSING suffix means --always fired with no reachable
 # tag; --dirty appends after it, which is why the sha group is not $-anchored.
-MLX_DESCRIBE_RE = re.compile(r"-g([0-9a-f]{7,40})(-dirty)?$")
+# A build carrying MLX patches (mlx/compat/mlx*, cmake/mlx-carry.cmake) replaces
+# -dirty with -carry.<id> when the tree is the pin plus exactly those patches
+# (ADR 0051); any other edit keeps -dirty.
+MLX_DESCRIBE_RE = re.compile(r"-g([0-9a-f]{7,40})(-dirty|-carry\.([0-9a-f]{8,64}))?$")
 
 
 def mlx_describe_commit(version):
@@ -414,7 +417,13 @@ def mlx_describe_commit(version):
     m = MLX_DESCRIBE_RE.search(version or "")
     if not m:
         return None, (version or "").endswith("-dirty")
-    return m.group(1), bool(m.group(2))
+    return m.group(1), m.group(2) == "-dirty"
+
+
+def mlx_describe_carry(version):
+    """The carried-patch id a describe string names ('da003eda'), or None."""
+    m = MLX_DESCRIBE_RE.search(version or "")
+    return m.group(3) if m else None
 
 
 def mlx_build(container, since_epoch, log_cmd=None):
@@ -457,15 +466,17 @@ def mlx_build(container, since_epoch, log_cmd=None):
 
 
 MLX_PAYLOAD_SO = "/usr/lib/ollama/mlx*/libmlx.so"
-MLX_PAYLOAD_VERSION_RE = re.compile(r"\b(\d[\d.]*-\d+-g[0-9a-f]{7,40})\b")
-# The same shape for grep, which is all a container image can be relied on to carry.
-MLX_PAYLOAD_PATTERN = "[0-9][0-9.]*-[0-9][0-9]*-g[0-9a-f][0-9a-f]*"
+# The suffix is part of the identity: without it, a -dirty or -carry.<id>
+# library read as the bare pin and passed against an unpatched profile.
+MLX_PAYLOAD_VERSION_RE = re.compile(r"\b(\d[\d.]*-\d+-g[0-9a-f]{7,40}(?:-dirty|-carry\.[0-9a-f]{8,64})?)\b")
+# The same shape for grep -E, which is all a container image can be relied on to carry.
+MLX_PAYLOAD_PATTERN = "[0-9][0-9.]*-[0-9]+-g[0-9a-f]+(-dirty|-carry\\.[0-9a-f]+)?"
 
 
 def mlx_version_in(lib):
     """The MLX version string inside the library file `lib` on this machine, or None."""
     try:
-        proc = subprocess.run(["grep", "-a", "-o", "-m1", MLX_PAYLOAD_PATTERN, lib], capture_output=True, text=True,
+        proc = subprocess.run(["grep", "-a", "-o", "-m1", "-E", MLX_PAYLOAD_PATTERN, lib], capture_output=True, text=True,
                               errors="replace", timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -491,7 +502,7 @@ def mlx_build_payload(container, path=MLX_PAYLOAD_SO, exec_cmd=None):
     """
     cmd = ([exec_cmd.format(container=container)] if exec_cmd else
            ["docker", "exec", container, "sh", "-c",
-            f'for f in {path}; do [ -f "$f" ] && grep -a -o -m1 "{MLX_PAYLOAD_PATTERN}" "$f" && break; done || true'])
+            f'for f in {path}; do [ -f "$f" ] && grep -a -o -m1 -E "{MLX_PAYLOAD_PATTERN}" "$f" && break; done || true'])
     try:
         proc = subprocess.run(cmd, shell=bool(exec_cmd), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):

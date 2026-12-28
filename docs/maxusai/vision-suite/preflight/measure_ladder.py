@@ -43,10 +43,11 @@ except ModuleNotFoundError:  # py<3.11
 def budgets_from_log(container, since, log_cmd=None):
     """Read the load_hparams pixel budget, the way payload_proof does.
 
-    Returns (min_px, max_px, custom_bounds) or None. The bounds matter: the fork
-    sets both for gemma4/nemotron_h_omni but only the min for the qwen VL family,
-    whose ceiling is llama.cpp's structural set_limit_image_tokens(8, 4096). A
-    row that claims a bound is ours when no flag sets it fails payload_proof.
+    Returns (min_px, max_px, custom_bounds) or None. The bounds matter: which ones
+    the fork sets differs by arch and by build. Since the v0.40.25 fold it sets both
+    for gemma4, nemotron_h_omni and the qwen VL family, and only the max for
+    muse-glimmer; before it, only the min for qwen VL (README step 4a). A row that
+    claims a bound is ours when no flag sets it fails payload_proof.
     """
     try:
         lines = parse_pixel_lines(container_logs(container, since, log_cmd))

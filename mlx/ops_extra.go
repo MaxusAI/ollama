@@ -13,8 +13,8 @@ import (
 //
 // A global scale is STORED as the checkpoint's own multiplier m (ModelOpt's
 // weight_scale_2), so 1 is the identity, and converted to MLX's m*Nvfp4MaxProduct
-// form only where MLX consumes it -- GatherQMM's native branch and QQMM, both via
-// ToMLXRepresentation (ADR 0039). Wrappers that apply the scale themselves use it
+// form only where MLX consumes it -- QuantizedMatmul's and GatherQMM's native
+// branches and QQMM, all via ToMLXRepresentation (ADR 0039). Wrappers that apply the scale themselves use it
 // as given.
 //
 // The previous convention stored the MLX form and divided it back out here, which
@@ -27,18 +27,11 @@ const Nvfp4MaxProduct = 448 * 6
 // output needs. Upstream stores MLX's m*Nvfp4MaxProduct form and divides it
 // back out here; this fork stores the checkpoint's own m (ADR 0039), which
 // already IS the multiplier, so the conversion is the identity. Upstream's
-// call sites -- scaleAndCast, and the fused SwiGLUScaled that defers a
-// projection's scale -- are correct as written once this is right. Dividing
-// here instead would scale every deferred nvfp4 gate and up projection by
-// 1/2688, and it would compile.
+// call site, scaleAndCast, is correct as written once this is right. Dividing
+// here instead would scale every output it touches by 1/2688, and it would
+// compile.
 func globalScaleFactor(scale *Array) *Array {
 	return scale
-}
-
-// identityGlobalScale is the stored form of "no global scale": 1 under
-// ADR 0039, where upstream's representation needs Nvfp4MaxProduct.
-func identityGlobalScale() *Array {
-	return FromValue(float32(1))
 }
 
 // scaleAndCast applies a global scale to an output and casts back, fusing the
@@ -128,8 +121,10 @@ func Dequantize(w, scales, biases *Array, groupSize, bits int, mode string, glob
 	return out
 }
 
-// QuantizedMatmul applies globalScale to the output; MLX's quantized_matmul
-// has none of its own.
+// QuantizedMatmul passes globalScale to MLX's quantized_matmul, which applies
+// it to the fp32 accumulator inside the kernel. MLX accepts only a scalar
+// float32 scale in nvfp4 mode, so other shapes (per-row, per-bank) fall back
+// to scaling the output here.
 func QuantizedMatmul(x, w, scales, biases *Array, transpose bool, groupSize, bits int, mode string, globalScale *Array) *Array {
 	cMode := C.CString(mode)
 	defer C.free(unsafe.Pointer(cMode))
@@ -141,10 +136,22 @@ func QuantizedMatmul(x, w, scales, biases *Array, transpose bool, groupSize, bit
 		b = biases.ctx
 	}
 
+	// The native argument requires a scalar float32 scale and nvfp4 mode; other
+	// shapes scale the output below. MLX's kernels divide by Nvfp4MaxProduct, so
+	// the stored multiplier converts here, where it crosses into MLX (ADR 0039):
+	// passed as stored, it would shrink every dense nvfp4 output 2688-fold.
+	var gs C.mlx_array
+	fallback := false
+	if globalScale != nil && (mode != "nvfp4" || globalScale.Size() != 1) {
+		fallback = true
+	} else if globalScale != nil {
+		gs = ToMLXRepresentation(globalScale).ctx
+	}
+
 	out := New("QUANTIZED_MATMUL")
-	mlxCheck(C.mlx_quantized_matmul(&out.ctx, x.ctx, w.ctx, scales.ctx, b, C.bool(transpose), optGroupSize, optBits, cMode, DefaultStream().ctx))
-	if globalScale != nil {
-		out = scaleAndCast(out, globalScale)
+	mlxCheck(C.mlx_quantized_matmul(&out.ctx, x.ctx, w.ctx, scales.ctx, b, C.bool(transpose), optGroupSize, optBits, cMode, gs, DefaultStream().ctx))
+	if fallback {
+		return scaleAndCast(out, globalScale)
 	}
 	return out
 }

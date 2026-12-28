@@ -140,7 +140,9 @@ For `modelArch` in `visionServerArgs()` ([`llm/llama_server.go`](../../llm/llama
 | arch | flags passed | resulting budget |
 |---|---|---|
 | `gemma4` | `--image-min-tokens` / `--image-max-tokens`, from `api.Options`, defaulting **70 / 560** (ADR 0007) | 70 … 560 |
-| `qwen2vl`, `qwen25vl`, `qwen3vl`, `qwen3vlmoe`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024` (fixed, not tunable) | 1,024 … 4,096 |
+| `qwen2vl`, `qwen25vl`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024 --image-max-tokens 4096` (fixed, not tunable) | 1,024 … 4,096 |
+| `qwen3vl`, `qwen3vlmoe` | `--image-min-tokens 1024 --image-max-tokens 16384` (fixed, not tunable) | 1,024 … 16,384 |
+| `qwen4exp`, `glmocr`, `muse-glimmer` | `--image-max-tokens 4096` (fixed, not tunable) | projector's floor … 4,096 |
 | `nemotron_h_omni` | `--image-min-tokens` / `--image-max-tokens`, defaults **256 / 3328** | 256 … 3,328 on a payload with the 002 patch; exactly 256 (flags inert) unpatched — see [nemotron-dynres-patch.md](nemotron-dynres-patch.md) |
 | everything else | none | projector default |
 

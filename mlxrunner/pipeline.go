@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ollama/ollama/llm"
@@ -126,10 +127,19 @@ func (r *Runner) Prepare(request *request) (err error) {
 		}
 	}()
 
+	for _, seg := range request.Segments {
+		for _, id := range seg.Tokens {
+			if id < 0 || id >= r.Tokenizer.VocabSize() {
+				return fmt.Errorf("invalid prompt token %d", id)
+			}
+		}
+	}
+
 	var tokens []int32
 	var items []mediaItem
+	prompt := newPromptText(request.Prompt, request.Segments)
 	if len(request.Media) == 0 {
-		tokens = r.Tokenizer.Encode(request.Prompt, r.Tokenizer.AddBOS())
+		tokens = prompt.encode(r.Tokenizer, 0, len(request.Prompt), r.Tokenizer.AddBOS())
 	} else {
 		mm, ok := r.Model.(model.MediaModel)
 		if !ok {
@@ -141,7 +151,7 @@ func (r *Runner) Prepare(request *request) (err error) {
 			}
 			return fmt.Errorf("this model does not support %s input", kind)
 		}
-		prepared, bound, err := r.expandMedia(mm, request.Prompt, request.Media,
+		prepared, bound, err := r.expandMedia(mm, prompt, request.Media,
 			request.Options.ImageMinTokens, request.Options.ImageMaxTokens)
 		if err != nil {
 			return err
@@ -287,6 +297,45 @@ func (r *Runner) newPrefill(session *cacheSession, spec *speculationSession, med
 	return p
 }
 
+// chunkRows returns the row count of the chunk at absolute position, the
+// extent the step loop processes it in; zero once the plan has ended.
+func (p *prefillCursor) chunkRows(position int) int {
+	end := len(p.session.inputs) - 1
+	var n int
+	if plan := p.session.prefill; len(plan) > 0 {
+		i, atEnd := slices.BinarySearch(plan, position)
+		if atEnd {
+			i++
+		}
+		if i == len(plan) {
+			return 0
+		}
+		n = plan[i] - position
+	} else {
+		n = p.media.extendChunk(position, min(prefillChunkSize(), end-position), end)
+	}
+	// Fork (ADR 0014): chunk zero covers every bidirectional expansion, plan or
+	// not, so a non-causal image block never attends over a partial prefix. It
+	// sits here so the prefetch and the scoring path see the chunk step runs.
+	return p.media.growOpeningChunk(position, n, end)
+}
+
+// prefetchPLE pre-stages the n-gram embedding rows the chunk after this step's
+// will read: the stage starts once this step's forward has consumed its own
+// stage, and the next chunk's PLE layer adopts it instead of staging inline.
+func (p *prefillCursor) prefetchPLE(tokens []int32, n int) {
+	prefetcher, ok := p.r.Model.(model.PLEPrefetcher)
+	if !ok {
+		return
+	}
+	position := p.processed + n
+	next := p.chunkRows(p.position + n)
+	if next <= 0 || position+next > len(tokens) {
+		return
+	}
+	prefetcher.PrefetchPLE(tokens[:position], tokens[position:position+next])
+}
+
 func (p *prefillCursor) step(ctx context.Context) (bool, error) {
 	tokens := p.session.remaining
 	if err := ctx.Err(); err != nil {
@@ -299,20 +348,7 @@ func (p *prefillCursor) step(ctx context.Context) (bool, error) {
 	if len(tokens)-p.processed <= 1 {
 		return true, nil
 	}
-	var n int
-	if plan := p.session.prefill; len(plan) > 0 {
-		i, atEnd := slices.BinarySearch(plan, p.position)
-		if atEnd {
-			i++
-		}
-		n = plan[i] - p.position
-	} else {
-		chunk := min(prefillChunkSize(), len(tokens)-p.processed-1)
-		n = p.media.extendChunk(p.position, chunk, len(p.session.inputs)-1)
-	}
-	// Fork (ADR 0014): chunk zero covers every bidirectional expansion, plan or
-	// not, so a non-causal image block never attends over a partial prefix.
-	n = p.media.growOpeningChunk(p.position, n, len(p.session.inputs)-1)
+	n := p.chunkRows(p.position)
 	var captureErr error
 	mlx.Scoped(func() {
 		chunkIDs := mlx.FromValues(tokens[p.processed:p.processed+n], 1, n)
@@ -331,6 +367,9 @@ func (p *prefillCursor) step(ctx context.Context) (bool, error) {
 			}
 			return []*mlx.Array{auxHidden}
 		})
+		// Start the next chunk's PLE row reads here, not after the eval, so they
+		// overlap this chunk's GPU work instead of stalling the next forward.
+		p.prefetchPLE(tokens, n)
 		var state []*mlx.Array
 		for _, c := range p.session.caches {
 			if c != nil {
@@ -394,10 +433,6 @@ type generationOutput struct {
 	started          time.Time
 	final            CompletionResponse
 
-	// Fork: stop sequences truncate the stream at the first match; the routes
-	// layer's think+format flow relies on this for its marker stop.
-	stop        *stopper
-	stopMatched bool
 	// Fork: two-pass structured output cancels the first pass before its final
 	// response, so every chunk carries the metrics so far.
 	intermediateMetrics bool
@@ -408,25 +443,22 @@ type generationOutput struct {
 
 func newGenerationOutput(r *Runner, request request, session *cacheSession, promptEval time.Duration) *generationOutput {
 	cached := len(session.inputs) - len(session.remaining)
-	o := &generationOutput{
+	return &generationOutput{
 		r: r, session: session, limit: request.Options.NumPredict, started: time.Now(),
-		detok: detokenizer{tokenizer: r.Tokenizer, wantLogprobs: request.SamplerOpts.Logprobs, wantTopLogprobs: request.SamplerOpts.TopLogprobs},
-		final: CompletionResponse{Done: true, DoneReason: 1, PromptEvalCount: len(request.Tokens), PromptEvalCachedCount: &cached, PromptEvalDuration: promptEval},
+		document: request.JSONDocument,
+		detok:    detokenizer{tokenizer: r.Tokenizer, stops: request.Options.Stop, wantLogprobs: request.SamplerOpts.Logprobs, wantTopLogprobs: request.SamplerOpts.TopLogprobs},
+		final:    CompletionResponse{Done: true, DoneReason: 1, PromptEvalCount: len(request.Tokens), PromptEvalCachedCount: &cached, PromptEvalDuration: promptEval},
 
 		intermediateMetrics: request.IncludeIntermediateMetrics,
-		document:            request.JSONDocument,
 	}
-	if len(request.Options.Stop) > 0 {
-		o.stop = newStopper(request.Options.Stop)
-	}
-	return o
 }
 
 func (o *generationOutput) consume(results []sampler.Result) ([]CompletionResponse, bool) {
-	done, stream := false, len(results)
-	// Record all produced tokens before emission, including speculative overshoot.
-	for i, res := range results {
+	var responses []CompletionResponse
+	done := false
+	for _, res := range results {
 		id := res.Token.Int()
+		// Record all produced tokens, including speculative overshoot.
 		o.session.outputs = append(o.session.outputs, id)
 		if done {
 			continue
@@ -434,39 +466,31 @@ func (o *generationOutput) consume(results []sampler.Result) ([]CompletionRespon
 		if o.r.Tokenizer.IsEOS(id) {
 			o.final.DoneReason = 0
 			done = true
-			stream = i
 			continue
 		}
 		o.generated++
-		if o.generated >= o.limit {
-			done = true
-			stream = i + 1
-		}
-	}
-	if o.document {
-		return nil, done
-	}
-	var responses []CompletionResponse
-	for _, res := range results[:stream] {
-		response, ok := o.detok.detokenize(res)
-		if !ok {
+		done = o.generated >= o.limit
+		if o.document {
+			// The document is built from the token ids when generation ends.
 			continue
 		}
-		if o.stop != nil {
-			response.Content, o.stopMatched = o.stop.feed(response.Content)
-			if o.stopMatched {
-				o.final.DoneReason = 0
-				done = true
-			}
-		}
-		if response.Content != "" || len(response.Logprobs) > 0 {
-			if o.intermediateMetrics {
-				o.stampMetrics(&response)
-			}
+		response, stopped := o.detok.detokenize(res)
+		if response.Content != "" {
 			responses = append(responses, response)
 		}
-		if o.stopMatched {
-			break
+		if stopped {
+			o.final.DoneReason = 0
+			done = true
+		}
+	}
+	if done {
+		if out := o.detok.flush(); out.Content != "" {
+			responses = append(responses, out)
+		}
+	}
+	if o.intermediateMetrics {
+		for i := range responses {
+			o.stampMetrics(&responses[i])
 		}
 	}
 	return responses, done
@@ -480,23 +504,6 @@ func (o *generationOutput) stampMetrics(response *CompletionResponse) {
 	response.PromptEvalDuration = o.final.PromptEvalDuration
 	response.EvalCount = o.generated
 	response.EvalDuration = time.Since(o.started)
-}
-
-// flush returns text held back as a possible stop prefix: it is real content
-// once the stream ends without a match (fork).
-func (o *generationOutput) flush() (CompletionResponse, bool) {
-	if o.stop == nil || o.stopMatched {
-		return CompletionResponse{}, false
-	}
-	tail := o.stop.flush()
-	if tail == "" {
-		return CompletionResponse{}, false
-	}
-	response := CompletionResponse{Content: tail}
-	if o.intermediateMetrics {
-		o.stampMetrics(&response)
-	}
-	return response, true
 }
 
 func (o *generationOutput) finish() CompletionResponse {
@@ -592,7 +599,7 @@ func (t *pipelinedDecoder) forward(token *mlx.Array) *mlx.Array {
 		}, cache.Layers(t.caches))
 		t.spec.committed(token, auxHidden, t.position, nil)
 		t.position += token.Dim(1)
-		logits := t.r.Model.Unembed(hidden)
+		logits := t.r.shortListUnembed(hidden, t.r.grammarEngine.hasGrammar(t.grammars), t.slotID)
 		return []*mlx.Array{logits.Slice(mlx.Slice(), mlx.Slice(logits.Dim(1)-1), mlx.Slice())}
 	})[0]
 }
@@ -602,7 +609,18 @@ func (t *pipelinedDecoder) forward(token *mlx.Array) *mlx.Array {
 // is in flight before the previous tokens are synchronized.
 func (t *pipelinedDecoder) sample(logits *mlx.Array) sampler.Result {
 	next := t.r.Sampler.Sample([]int{t.slotID}, logits.Squeeze(1))
-	mlx.AsyncEval(next.Arrays()...)
+	mlx.Scoped(func() {
+		arrays := next.Arrays()
+		for _, layer := range t.caches {
+			if layer != nil {
+				arrays = append(arrays, layer.State()...)
+			}
+		}
+		// Evaluate persistent cache roots alongside the sample, as in
+		// batched decoding. Some models do not consume every cache root
+		// through their logits graph.
+		mlx.AsyncEval(arrays...)
+	})
 	t.scope.Attach(next.Arrays()...)
 	return next
 }
@@ -629,16 +647,19 @@ func (t *pipelinedDecoder) close() {
 	t.scope.Close()
 }
 
-// detokenizer serializes sampled tokens into response chunks, holding bytes
-// whose UTF-8 sequence hasn't completed yet and the logprobs that belong
-// with those bytes so Content and Logprobs stay aligned when a chunk does
-// flush.
+// detokenizer turns sampled tokens into response text. It holds back the
+// bytes of an unfinished UTF-8 character and any text that could be the
+// start of a stop string. A held token's logprob goes out with the chunk
+// that carries the token's first byte.
 type detokenizer struct {
 	tokenizer       *tokenizer.Tokenizer
-	buf             bytes.Buffer
-	logprobs        []llm.Logprob
+	stops           []string
 	wantLogprobs    bool
 	wantTopLogprobs int
+
+	held     bytes.Buffer  // decoded text not yet sent
+	logprobs []llm.Logprob // logprobs of the tokens in held
+	starts   []int         // where each of those tokens begins in held
 }
 
 // clampLogprobs floors logprobs at -9999, the OpenAI-compatible bound;
@@ -653,20 +674,77 @@ func clampLogprobs(logprobs []llm.Logprob) {
 	}
 }
 
+// detokenize adds a token and returns the text that is now safe to send. It
+// reports whether a stop string completed; the stop and anything after it
+// are dropped.
 func (d *detokenizer) detokenize(res sampler.Result) (CompletionResponse, bool) {
-	output := res.Token.Int()
-	d.buf.WriteString(d.tokenizer.Decode([]int32{output}))
 	logprobs := buildLogprob(res, d.wantLogprobs, d.wantTopLogprobs, d.tokenizer.Decode)
 	clampLogprobs(logprobs)
-	d.logprobs = append(d.logprobs, logprobs...)
-
-	content := flushValidUTF8Prefix(&d.buf)
-	if content == "" {
-		return CompletionResponse{}, false
+	for range logprobs {
+		d.starts = append(d.starts, d.held.Len())
 	}
-	resp := CompletionResponse{Content: content, Logprobs: d.logprobs}
-	d.logprobs = nil
-	return resp, true
+	d.logprobs = append(d.logprobs, logprobs...)
+	d.held.WriteString(d.tokenizer.Decode([]int32{res.Token.Int()}))
+
+	held := d.held.Bytes()
+	text := string(held[:validUTF8PrefixLen(held)])
+	if i := indexStop(text, d.stops); i >= 0 {
+		resp := d.take(i)
+		d.held.Reset()
+		d.logprobs, d.starts = nil, nil
+		return resp, true
+	}
+	return d.take(len(text) - partialStopLen(text, d.stops)), false
+}
+
+// flush returns the complete text still held when generation ends.
+func (d *detokenizer) flush() CompletionResponse {
+	return d.take(validUTF8PrefixLen(d.held.Bytes()))
+}
+
+// take removes the first n held bytes and returns them with the logprobs of
+// the tokens that begin in them.
+func (d *detokenizer) take(n int) CompletionResponse {
+	resp := CompletionResponse{Content: string(d.held.Next(n))}
+	// starts is ascending, so k counts the tokens that begin before n.
+	k, _ := slices.BinarySearch(d.starts, n)
+	if k > 0 {
+		resp.Logprobs = d.logprobs[:k:k]
+	}
+	d.logprobs, d.starts = d.logprobs[k:], d.starts[k:]
+	for i := range d.starts {
+		d.starts[i] -= n
+	}
+	return resp
+}
+
+// indexStop returns the byte offset of the earliest stop string in text, or -1.
+func indexStop(text string, stops []string) int {
+	first := -1
+	for _, s := range stops {
+		if s == "" {
+			continue
+		}
+		if i := strings.Index(text, s); i >= 0 && (first < 0 || i < first) {
+			first = i
+		}
+	}
+	return first
+}
+
+// partialStopLen returns the length of the longest suffix of text that is a
+// proper prefix of a stop string.
+func partialStopLen(text string, stops []string) int {
+	longest := 0
+	for _, s := range stops {
+		for n := min(len(text), len(s)-1); n > longest; n-- {
+			if strings.HasPrefix(s, text[len(text)-n:]) {
+				longest = n
+				break
+			}
+		}
+	}
+	return longest
 }
 
 // buildLogprob converts the sampler's logprob tensors into the wire-format

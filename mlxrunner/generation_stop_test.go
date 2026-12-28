@@ -10,9 +10,9 @@ import (
 	sampler "github.com/ollama/ollama/mlxrunner/sample"
 )
 
-// The fork's stop sequences and intermediate metrics live in upstream's
-// generationOutput since the v0.40.19 fold. The routes layer's two-pass
-// think+format flow depends on both: pass one stops at the think-close marker,
+// Stop sequences are upstream's since the v0.40.25 fold; the intermediate
+// metrics are the fork's, on the same generationOutput. The routes layer's
+// two-pass think+format flow depends on both: pass one stops at the think-close marker,
 // and every chunk carries the counts so far because the pass is cancelled
 // before its final response.
 func TestGenerationOutputStopAndMetrics(t *testing.T) {
@@ -49,8 +49,8 @@ func TestGenerationOutputStopAndMetrics(t *testing.T) {
 		if o.finish().DoneReason != 0 {
 			t.Error("a stop match finishes as a stop, not a length cutoff")
 		}
-		if _, ok := o.flush(); ok {
-			t.Error("nothing is held back after a match")
+		if got := o.detok.flush(); got.Content != "" {
+			t.Errorf("%q is still held back after a match", got.Content)
 		}
 	})
 
@@ -60,9 +60,11 @@ func TestGenerationOutputStopAndMetrics(t *testing.T) {
 		if done || joinContent(got) != "12" {
 			t.Fatalf("got %q done=%v, want \"12\" with 3 held", joinContent(got), done)
 		}
-		tail, ok := o.flush()
-		if !ok || tail.Content != "3" {
-			t.Fatalf("flush = %q (%v), want \"3\"", tail.Content, ok)
+		// The limit ends the stream without a match, so the held text goes out.
+		o.limit = 4
+		got, done = o.consume(results(3))
+		if !done || joinContent(got) != "33" {
+			t.Fatalf("got %q done=%v at the limit, want \"33\" done=true", joinContent(got), done)
 		}
 	})
 

@@ -1,11 +1,11 @@
 diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
-index 078f154c7..62f5339a4 100644
+index f85d6a1be..fcca6cae8 100644
 --- a/tools/mtmd/mtmd-subcontext.cpp
 +++ b/tools/mtmd/mtmd-subcontext.cpp
-@@ -100,7 +100,47 @@ mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_n
-     bufts.push_back(ggml_backend_get_default_buffer_type(backend_cpu));
- 
-     sched.reset(ggml_backend_sched_new(ptrs.data(), bufts.data(), ptrs.size(), max_nodes, false, true));
+@@ -109,7 +109,47 @@ mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_n
+             static_cast<mtmd_backends *>(user_data)->n_reallocs_unexpected++;
+         }
+     }, this);
 -    if (cb_eval != nullptr) {
 +    if (const char * flt = std::getenv("OLLAMA_CLIP_NODE_STATS")) {
 +        // MAXUSAI (diagnostic, not for shipping): continuous per-node meter.

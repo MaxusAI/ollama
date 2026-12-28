@@ -340,16 +340,22 @@ container.
 `"flat"` if the payload budget-fills (gemma4 post-004) or is structurally capped
 (nemotron pre-002). This single field is what makes the verdict per-arch.
 
-**4a. Set `custom_bounds` if the arch does not own both bounds.** It lists the
+**4a. Set `custom_bounds` if our flags do not set both bounds.** It lists the
 bounds `payload_proof` should require to be logged `(custom value)`, and defaults
-to `["min", "max"]` — correct for `gemma4` and `nemotron_h_omni`, whose
-`visionServerArgs` cases pass both `--image-min-tokens` and `--image-max-tokens`.
+to `["min", "max"]`. The flags are in the arch's `visionServerArgs` case, in
+`llm/llama_server.go`:
 
-The qwen VL family (`qwen2vl`, `qwen25vl`, `qwen3vl`, `qwen3vlmoe`, `qwen35`,
-`qwen35moe`) gets one flag, `--image-min-tokens 1024`; its max is llama.cpp's
-`set_limit_image_tokens(8, 4096)` ceiling, which `llm/llama_server.go` records as
-"not tunable through `--image-max-tokens`". Those rows set
-`custom_bounds = ["min"]`.
+| arch | flags passed since the v0.40.25 fold | row |
+|---|---|---|
+| `gemma4`, `nemotron_h_omni`, `gemma-embedding2` | `--image-min-tokens` and `--image-max-tokens` | no `custom_bounds` line |
+| `qwen2vl`, `qwen25vl`, `qwen3vl`, `qwen3vlmoe`, `qwen35`, `qwen35moe` | both | no `custom_bounds` line |
+| `qwen4exp`, `glmocr`, `muse-glimmer` | `--image-max-tokens` only | `custom_bounds = ["max"]` |
+
+Older profiles differ, and are right for their builds: the qwen VL family passed
+only the min (`["min"]`), and `muse-glimmer` neither (`[]`). llama.cpp b13494
+caps an image at a lower default unless a max is passed (489b7443e: 2116 tokens
+for Qwen-VL, 1024 for `muse-glimmer`), so the fork now passes it. Take the bounds
+from the load log, never from an older row.
 
 Get this wrong in either direction and it is a finding, not noise. A bound you
 declared custom that stops being marked means the flags were dropped; a bound you
@@ -368,6 +374,15 @@ behaviour — an unvalidatable check must never read as a pass. Copying another
 profile's numbers across is the exact failure this file exists to prevent, and is
 why the ROCm gemma4 and both Apple Silicon rows are currently marked unmeasured
 rather than filled in from the CUDA profile.
+
+**5a. An MLX carry patch changes the payload, not `MLX_VERSION`.** A patch under
+`mlx/compat/mlx*/` stamps the MLX library `-carry.<id>` instead of `-dirty`
+([ADR 0051](../../adr/0051-a-carried-mlx-patch-is-scoped-and-stamped.md)), for
+example `0.32.5-108-g30cf178-carry.2f2e2132`. A profile measured on that build
+records the id beside `mlx_build`, as `mlx_carry = "2f2e2132"`. `mlx_payload_pin`
+fails a payload whose set the profile does not name, and a profile whose set the
+payload does not carry. Take the id from the measured build's own engine-init
+line, and never copy it across from another profile.
 
 **6. Cross-reference the ADR or patch** in the block's comment, so the next
 reader can find out *why* the number moved.

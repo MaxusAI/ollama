@@ -45,17 +45,24 @@ visual tokens and pixels-per-token — plus the routing policy that follows, see
 | `modelArch` | flags ollama passes | effective budget | set by |
 |---|---|---|---|
 | `gemma4` | `--image-min-tokens` / `--image-max-tokens`, defaults **70 / 1120** (ADR 0008; ADR 0007's 560 mitigation superseded, 40/1120 before that) | 70 … 1120 tokens | `set_limit_image_tokens(40, 280)`, ceiling raised by our flags |
-| `qwen2vl`, `qwen25vl`, `qwen3vl`, `qwen3vlmoe`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024` (fixed) | 1,024 … 4,096 tokens | `set_limit_image_tokens(8, 4096)`, floor raised by our flag |
+| `qwen2vl`, `qwen25vl`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024 --image-max-tokens 4096` (fixed) | 1,024 … 4,096 tokens | `set_limit_image_tokens(8, 4096)`, floor raised by our flag |
+| `qwen3vl`, `qwen3vlmoe` | `--image-min-tokens 1024 --image-max-tokens 16384` (fixed) | 1,024 … 16,384 tokens | our flags; 16,384 is what the served files declare |
+| `qwen4exp`, `muse-glimmer` | `--image-max-tokens 4096` (fixed) | projector's floor … 4,096 tokens | our flag, restoring the projector's own ceiling |
 | **`nemotron_h_omni`** | `--image-min-tokens` / `--image-max-tokens`, defaults **256 / 3328** | 256 … 3,328 with the 002 patch; **exactly 256 (flags inert) on an unpatched payload** | `set_limit_image_tokens(256, 3328)` added by `llama/compat/002-llama-cpp-nemotron-dynres.patch` |
 | `mistral3` | none | 8 … 1,024 **grid** tokens; per-image cost is grid + rows (see below), worst case **2,048** | `set_limit_image_tokens(8, 1024)` (pixtral projector) |
-| `glmocr` | none | 8 … 4,096 tokens | `set_limit_image_tokens(8, 4096)` (glm4v projector) |
+| `glmocr` | `--image-max-tokens 4096` (fixed) | 8 … 4,096 tokens | `set_limit_image_tokens(8, 4096)` (glm4v projector); our flag keeps b13494's default from lowering it |
 | `llama4` | none | structural: 144 per 336² tile + 144 overview + 2 markers ⇒ 146 (untiled) … 1,442 (3×3 grid) | 336² tiling (`set_llava_uhd_res_candidates(3)`), not a pixel budget |
 | `deepseekocr` | none | structural: 273 + fused rows + 1 ⇒ 274 … 1,264 | hardcoded 1024² global + 640² tiles (2…9), not a pixel budget |
 | everything else | none | whatever the projector defaults to | llama.cpp |
 
+The fixed maximums date from the v0.40.25 fold: since b13494, llama.cpp caps an image at
+a lower default unless `--image-max-tokens` is passed. Before it, the Qwen rows got only the
+floor and `glmocr` got no flag. See [the fold record](tasks/upstream-sync-0.40.25.md),
+"Image token caps".
+
 ## The non-budgeted compat arches (traced 2026-08-01, llama.cpp b10091)
 
-None of these four consume `--image-{min,max}-tokens`, so `api.Options.ImageMinTokens` /
+As traced at b10091, before the fixed maximums above. None of these four consume `--image-{min,max}-tokens`, so `api.Options.ImageMinTokens` /
 `ImageMaxTokens` are dead knobs for them (`visionServerArgs()` passes nothing). Exact
 per-image context cost — replicated by `llm.ImageTokensForSize()` and pinned by
 `TestImageTokensForSize`; the replication was byte-diffed against the verbatim b10091

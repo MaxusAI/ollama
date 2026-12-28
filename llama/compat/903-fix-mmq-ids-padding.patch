@@ -1,16 +1,40 @@
+diff --git a/ggml/src/ggml-cuda/mmq-config.cuh b/ggml/src/ggml-cuda/mmq-config.cuh
+index 622e135d0..3b924eb44 100644
+--- a/ggml/src/ggml-cuda/mmq-config.cuh
++++ b/ggml/src/ggml-cuda/mmq-config.cuh
+@@ -354,11 +354,17 @@ struct mmq_args {
+     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
+ };
+ 
++// The bytes of src1 that one tile's y load copies, starting at the tile's first column. The load in
++// mul_mat_q_process_tile runs to the next multiple of nthreads ints with no bound on the column count, so it fills
++// the whole shared-memory y tile. One expression sizes that tile here and the global src1 padding in mmq.cu.
++static constexpr __host__ __device__ size_t ggml_cuda_mmq_get_nbytes_y_tile(const ggml_cuda_mmq_config & config) {
++    return GGML_PAD(config.J*sizeof(block_q8_1_mmq), config.nthreads*sizeof(int));
++}
++
+ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
+     const size_t nbs_ids = config.J*sizeof(int);
+     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
+-    const size_t nbs_y = config.J * (sizeof(block_q8_1_mmq));
+-    return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
++    return nbs_ids + nbs_x + ggml_cuda_mmq_get_nbytes_y_tile(config);
+ }
+ 
+ template <ggml_type type, ggml_prec prec_src1>
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 3676575..15c8949 100644
+index d2b5fc5b5..6ee642c32 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -4,6 +4,7 @@
- #include "mmid.cuh"
+@@ -6,6 +6,7 @@
  
+ #include <climits>
  #include <cstdint>
 +#include <utility>
  
  static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
      switch (args.type_x) {
-@@ -134,7 +135,7 @@ static ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_pr
+@@ -148,7 +149,7 @@ ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec
  // Tile width in ne11 (dense) / ne12 (MoE) direction with the fewest tiles that fits into shared memory, 0 if there is none.
  static int ggml_cuda_mmq_get_J_best(
          const ggml_type type, const int64_t ncols, const bool fallback, const int cc, const size_t smpbo, const ggml_prec prec_src1,
@@ -19,7 +43,7 @@ index 3676575..15c8949 100644
      int J_best        = 0;
      int ntiles_J_best = INT_MAX;
  
-@@ -152,8 +153,8 @@ static int ggml_cuda_mmq_get_J_best(
+@@ -166,8 +167,8 @@ static int ggml_cuda_mmq_get_J_best(
  
          if (ntiles_x < ntiles_J_best) {
              J_best = J;
@@ -30,7 +54,7 @@ index 3676575..15c8949 100644
              }
              ntiles_J_best = ntiles_x;
          }
-@@ -238,8 +239,8 @@ void ggml_cuda_mul_mat_q(
+@@ -257,8 +258,8 @@ void ggml_cuda_mul_mat_q(
      const size_t y_block_size       = use_native_fp4 ? sizeof(block_fp4_mmq) : sizeof(block_q8_1_mmq);
      const size_t y_values_per_block = use_native_fp4 ? QK_FP4_MMQ            : QK8_1_MMQ;
  
@@ -41,8 +65,8 @@ index 3676575..15c8949 100644
      {
          int64_t ncols_opt = ne11;
          if (ids) {
-@@ -250,15 +251,15 @@ void ggml_cuda_mul_mat_q(
-             ncols_opt = (ne12*n_expert_used + ne02 - 1) / ne02;
+@@ -273,15 +274,15 @@ void ggml_cuda_mul_mat_q(
+             }
          }
  
 -        J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
@@ -62,7 +86,7 @@ index 3676575..15c8949 100644
  
      if (!ids) {
          const int ntj = (ne1 + J_best - 1) / J_best;
-@@ -540,3 +541,58 @@ bool ggml_cuda_mmq_fusion_is_efficient(
+@@ -568,3 +569,60 @@ bool ggml_cuda_mmq_fusion_is_efficient(
      const int64_t tiles_efficiency_percent = 100 * ntiles / (nsm*tiles_nwaves);
      return tiles_efficiency_percent >= 90;
  }
@@ -71,8 +95,8 @@ index 3676575..15c8949 100644
 +// sizes both the shared-memory y tile and the global src1 padding -- must cover the y load in
 +// mul_mat_q_process_tile, which runs l0 over [0, J*MMQ_TILE_Y_K) in steps of nthreads ints with no bound on l.
 +// The requirement is written from that loop with exact ceiling division, not from the helper or GGML_PAD, so a
-+// change to either side that makes them disagree fails the build for every architecture's table at once, with no
-+// GPU. One static_assert per (table, type) keeps each constant evaluation small. HIP keys off
++// change to either side that makes them disagree fails the build for every table the build has (four on CUDA, all
++// ten on HIP), with no GPU. One static_assert per (table, type) keeps each constant evaluation small. HIP keys off
 +// __HIP_DEVICE_COMPILE__ because vendors/hip.h defines __CUDA_ARCH__ in every HIP pass, host included.
 +#if defined(GGML_USE_HIP)
 +#    if !defined(__HIP_DEVICE_COMPILE__)
@@ -111,37 +135,15 @@ index 3676575..15c8949 100644
 +GGML_CUDA_MMQ_Y_TILE_GUARD(pascal_dp4a)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(ampere)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(blackwell)
++#ifdef GGML_USE_HIP // mmq-config.cuh has the AMD tables only there
 +GGML_CUDA_MMQ_Y_TILE_GUARD(gcn)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(cdna)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(rdna2)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(rdna3)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(rdna3_5)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(rdna4)
++#endif // GGML_USE_HIP
 +
 +#undef GGML_CUDA_MMQ_Y_TILE_GUARD
 +#undef GGML_CUDA_MMQ_Y_TILE_GUARD_ON
 +#endif // GGML_CUDA_MMQ_Y_TILE_GUARD_ON
-diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 4d67555..c297791 100644
---- a/ggml/src/ggml-cuda/mmq.cuh
-+++ b/ggml/src/ggml-cuda/mmq.cuh
-@@ -1432,11 +1432,17 @@ struct mmq_args {
-     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
- };
- 
-+// The bytes of src1 that one tile's y load copies, starting at the tile's first column. The load in
-+// mul_mat_q_process_tile runs to the next multiple of nthreads ints with no bound on the column count, so it fills
-+// the whole shared-memory y tile. One expression sizes that tile here and the global src1 padding in mmq.cu.
-+static constexpr __host__ __device__ size_t ggml_cuda_mmq_get_nbytes_y_tile(const ggml_cuda_mmq_config & config) {
-+    return GGML_PAD(config.J*sizeof(block_q8_1_mmq), config.nthreads*sizeof(int));
-+}
-+
- static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
-     const size_t nbs_ids = config.J*sizeof(int);
-     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
--    const size_t nbs_y = config.J * (sizeof(block_q8_1_mmq));
--    return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
-+    return nbs_ids + nbs_x + ggml_cuda_mmq_get_nbytes_y_tile(config);
- }
- 
- template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion>

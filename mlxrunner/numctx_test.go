@@ -24,11 +24,11 @@ func TestRunnerArgsCarryOnlyAnExplicitNumCtx(t *testing.T) {
 	}{
 		{
 			name: "automatic rung stays advisory", numCtx: 32768, numCtxAuto: true,
-			want: []string{"runner", "--model", "m:latest", "--port", "49152"},
+			want: []string{"runner", "--model", "m:latest", "--port", "49152", "--parent-pipe"},
 		},
 		{
 			name: "explicit num_ctx is enforced", numCtx: 8192,
-			want: []string{"runner", "--model", "m:latest", "--port", "49152", "--ctx-size", "8192"},
+			want: []string{"runner", "--model", "m:latest", "--port", "49152", "--ctx-size", "8192", "--parent-pipe"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
