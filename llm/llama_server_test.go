@@ -1813,13 +1813,15 @@ func TestVisionServerArgs(t *testing.T) {
 			want: []string{"--image-min-tokens", "3328", "--image-max-tokens", "3328"},
 		},
 		{
-			// llama.cpp's default cap (b13494) is below what these projectors
-			// allow; the fork passes their own ceiling and no floor.
+			// The floor MLX applies to the same model (65536 px), so a small
+			// image costs the same tokens on both runtimes.
 			name: "qwen4exp",
 			arch: "qwen4exp",
-			want: []string{"--image-max-tokens", "4096"},
+			want: []string{"--image-min-tokens", "64", "--image-max-tokens", "4096"},
 		},
 		{
+			// llama.cpp's default cap (b13494) is below what these projectors
+			// allow; the fork passes their own ceiling and no floor.
 			name: "glmocr",
 			arch: "glmocr",
 			want: []string{"--image-max-tokens", "4096"},

@@ -56,7 +56,8 @@ payload, not of the arch — recorded in the table rather than silently tolerate
 | `qwen2vl`, `qwen25vl`, `qwen35`, `qwen35moe` | `--image-min-tokens 1024 --image-max-tokens 4096` (fixed) | 1,024 … 4,096 | `PROJECTOR_TYPE_QWEN3VL` (`QWEN2VL`/`QWEN25VL` for the first two), `set_limit_image_tokens(8, 4096)` with the floor raised |
 | `qwen3vl`, `qwen3vlmoe` | `--image-min-tokens 1024 --image-max-tokens 16384` (fixed) | 1,024 … 16,384 | `PROJECTOR_TYPE_QWEN3VL`; 16,384 is what the served files declare (`vision.longest_edge`) |
 | `nemotron_h_omni` | min/max from `api.Options`, defaults 256 / 3328 | 256 … 3,328 with compat/002; exactly 256, flags inert, without it | `PROJECTOR_TYPE_NEMOTRON_V2_VL` as patched (ADR 0001) |
-| `qwen4exp`, `glmocr`, `muse-glimmer` | `--image-max-tokens 4096` (fixed) | the projector's own floor … 4,096 | `set_limit_image_tokens` in each projector |
+| `qwen4exp` | `--image-min-tokens 64 --image-max-tokens 4096` (fixed) | 64 … 4,096 | `PROJECTOR_TYPE_QWEN3VL`, `set_limit_image_tokens(8, 4096)` with the floor raised |
+| `glmocr`, `muse-glimmer` | `--image-max-tokens 4096` (fixed) | the projector's own floor … 4,096 | `set_limit_image_tokens` in each projector |
 | `gemma-embedding2` | `--image-min-tokens 280 --image-max-tokens 280` (fixed) | 280 | a Gemma 4 projector; upstream's rule |
 | `mistral3`, `llama4`, `deepseekocr`, all others | none | projector default / structural | — |
 
@@ -65,6 +66,12 @@ image at a lower default (2,116 tokens for the Qwen family) unless
 `--image-max-tokens` is passed, so the fork passes the ceiling each arch was served at
 before. Older builds passed the Qwen family only the floor. See
 [the fold record](../tasks/upstream-sync-0.40.25.md), "Image token caps".
+
+**`qwen4exp`'s floor is the MLX runner's.** MLX scales an image up to 65,536 px (`visionMinPixels`),
+which is 64 tokens at 32×32 px each. With the same floor, an image costs the same prompt tokens on
+both runtimes. Measured on Metal, 2026-12-25, `qwen4:35b-a3b-q4_K_M`, think off, on the 377 OCRBench v1
+images the floor reaches: 313 right at the projector's own 8 tokens, 330 at 64, and `nvfp4` on MLX 335.
+The family's 1,024 has not been tried on `qwen4exp`.
 
 `qwen35` and `qwen35moe` are in the Qwen row because `llama/compat`'s
 `handle_qwen35_like_clip()` sets `clip.projector_type = "qwen3vl_merger"`, so they

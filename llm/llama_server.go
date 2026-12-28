@@ -1434,10 +1434,18 @@ func visionServerArgs(modelArch string, opts api.Options) []string {
 			"--image-min-tokens", strconv.Itoa(qwenVLImageMinTokens),
 			"--image-max-tokens", strconv.Itoa(qwenVLImageMaxTokensFor(modelArch)),
 		}
-	case "qwen4exp", "glmocr", "muse-glimmer":
-		// The same default cap (2116 for qwen4exp's Qwen3-VL projector and for
-		// glmocr, 1024 for muse-glimmer), restored to the projectors' own 4096.
-		// No floor: none of them had one before b13494.
+	case "qwen4exp":
+		// The same default cap (2116 for its Qwen3-VL projector), restored to
+		// the projector's own 4096. The floor is the one the MLX runner applies
+		// to this model; llama.cpp's own is 8 tokens.
+		return []string{
+			"--image-min-tokens", strconv.Itoa(qwen4ImageMinTokens),
+			"--image-max-tokens", strconv.Itoa(llamaCppImageMaxTokens),
+		}
+	case "glmocr", "muse-glimmer":
+		// The same default cap (2116 for glmocr, 1024 for muse-glimmer),
+		// restored to the projectors' own 4096. No floor: neither had one
+		// before b13494.
 		return []string{"--image-max-tokens", strconv.Itoa(llamaCppImageMaxTokens)}
 	case "gemma4":
 		// Gemma 4 vision (gemma4v projector) image-token budget. llama.cpp's
@@ -1557,6 +1565,11 @@ const (
 	// of 180 small codes on 4K pages against 124 at 16384
 	// (tasks/upstream-sync-0.40.25.md, gfx1151).
 	qwen3VLImageMaxTokens = 16384
+
+	// qwen4ImageMinTokens is the floor visionServerArgs passes for qwen4exp:
+	// visionMinPixels (65536 px, mlxrunner/model/qwen3_5/process_image.go) over a
+	// 32×32 px token, so a small image is scaled up alike on both runtimes.
+	qwen4ImageMinTokens = 64
 
 	// llamaCppImageMaxTokens is the ceiling qwen4exp's, glmocr's and
 	// muse-glimmer's projectors set with set_limit_image_tokens, before llama.cpp's default
