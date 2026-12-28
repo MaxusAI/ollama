@@ -28,6 +28,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits, and the fork passes it again (below) |
 | merge and tag | **done**: merged as `eaed7418c` on 2026-12-28, on the maintainer's decision, before Metal's last think-on results. The tree equals the gated head's, `63473cd81`. Tagged `v0.40.25-dynres` the same day. On that commit `go build`, `go vet` and `go test ./...` pass (86 packages) |
 | deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-28 23:50:44 (`0.40.25-dynres-0-geaed741`), and its own preflight passes on both platforms (below) |
+| deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-28 23:55 (`0.40.25-dynres-0-geaed741`). `rocm7-0-40-25` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-28 decision](../amd-upgrade-gate.md#decision-2026-12-28--v04025-dynres-promoted-the-payload-moves-to-b13494). Apple Silicon's deploy is open |
 
 ## Native inputs
 
