@@ -12,7 +12,7 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
     which spells a control token stays text;
   - GGUF and MLX streams that end without a final response are an error, where they used to read as complete.
 
-## Status (updated 2026-12-23)
+## Status (updated 2026-12-29)
 
 | gate | state |
 |---|---|
@@ -24,8 +24,10 @@ Upstream [v0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) (202
 | 903 guard-page gate | **passes** on sm_75 and sm_120a (`tasks/mmq-0425-gate.sh`); the fused kernels are reached on sm_75 |
 | 5, canary and preflight | **passes**, 19:56-21:03: all six ladders equal v0.40.21's, apart from qwen35's max now being a flag. Preflight `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary; the qwen2.5vl poison probe passes; 0 `cudaMemcpy` errors, 0 OOMs. **Profiles committed:** `cuda-0-40-25` / `mlx-cuda-0-40-25` and `[poison.cuda-0-40-25]`; `test_verdicts.py` passed 304 tests at that commit, and a wrong pin, a missing poison entry, a pattern that also claims the interim stamp and a `["min"]` qwen35 row each fail it |
 | 6, campaigns | **CUDA: done** (`tasks/gate6-0425.sh`, 21:03-01:01, rc=0). gemma4 31b and e4b answer byte for byte as production does. **gemma4 26b-a4b does not, and its loop gate fails by one test, 3 against 2.** The cause is found (below): llama.cpp 87fc32a54 moves the expert router to another kernel for the 4-token batch that ends each prompt. The maintainer accepted the change. **JPEG inputs, which this gate never sent, were measured on 2026-12-23: no accuracy loss over 1,000 OCRBench rows on four models** (below) |
-| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. **Preflight passes** on the carried build `0.40.21-dynres-18-g4c27407` (#541): `mlx-metal-0-40-25` PASS=26 SKIP=20, `metal-0-40-25` PASS=10 SKIP=22. **Gate 6, think off: the vision suite is level with production**; OCRBench rows 0-199 go 175 → 172 on gemma4:31b-nvfp4 and 171 → 170 on gemma4:31b-it-q4_K_M, each traced to one upstream change (the PR comment of 2026-12-23). Think-on to come |
+| Metal | **early check passes** at `d7a7b5148`: the three scale tests pass, and the three qwen4_exp failures were a test fixture in upstream's form, fixed in `76c863d81` (191 pass). `TestKernelAtomicZeroedOutputs` crashes Apple's Metal compiler on macOS 26.7.3; the test is upstream's and no served kernel uses float atomics on device memory. **Preflight passes** on the carried build `0.40.21-dynres-18-g4c27407` (#541): `mlx-metal-0-40-25` PASS=26 SKIP=20, `metal-0-40-25` PASS=10 SKIP=22. **Gate 6, think off: the vision suite is level with production**; OCRBench rows 0-199 go 175 → 172 on gemma4:31b-nvfp4 and 171 → 170 on gemma4:31b-it-q4_K_M, each traced to one upstream change (the PR comment of 2026-12-23), and all 1,000 rows show no loss. **Think-on passes on four of six models**; the two qwen3.6 models are still to come (below) |
 | gfx1151 | **passes** at `23af6863f`: 903 under hipcc (all ten tables), token ladders, memory, speed, preflight on `rocm7-0-40-25`, and gate 6 in both think modes, where no think-off answer moves (below). qwen3-vl's image cap is measured: 16384 reads better and fits, and the fork passes it again (below) |
+| merge and tag | **done**: merged as `eaed7418c` on 2026-12-28, on the maintainer's decision, before Metal's last think-on results. The tree equals the gated head's, `63473cd81`. Tagged `v0.40.25-dynres` the same day. On that commit `go build`, `go vet` and `go test ./...` pass (86 packages) |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-28 23:50:44 (`0.40.25-dynres-0-geaed741`), and its own preflight passes on both platforms (below) |
 
 ## Native inputs
 
@@ -334,6 +336,50 @@ build files would have stopped this tag.
 - **Tested 2026-12-22:** 13 trial tags against a stub `docker`, each accepted or refused for the expected reason, also
   with #544 and #545 merged. Then one real run on a trial merge into `main`, under a throwaway image name: stamp
   `0.40.25-dynres-0-g<sha>`, all 5,316 payload files hash-identical, 2 min 20 s. That image was not served, and is removed.
+
+## Deploy on CUDA (2026-12-28)
+
+On the maintainer's word, production went from `main` at `4d6951b7e` (v0.40.21-dynres plus #534 and #536) to the tag
+`v0.40.25-dynres`:
+- **Swap** (`tasks/swap-v0425.sh`): the tag's Go binary onto `sync-0.40.25-fold`, as `maxusai/ollama:v0.40.25-dynres`.
+  All 5,316 payload files are hash-identical to the gated image, and `llama-server` reports `22089e2be`.
+- **Container** (`tasks/deploy-v0425.sh`): production was idle, stopped 23:50:33, and the new one answered at 23:50:44. It
+  sees both GPUs. Its docker settings equal the old one's except for the name, the image and one addition,
+  `OLLAMA_KV_CACHE_DISK_SIZE=0` ("Before the deploy", above). The old container is kept, stopped, for rollback.
+- **Production's own preflight** (`tasks/postdeploy-v0425.sh`, to 00:30 on 29 December): CUDA PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18,
+  every check with the status it had in production's run on the previous build. The qwen2.5vl poison probe passes. After
+  unload: KV cache f16 in all 10 allocations, two-pass on, no conversation files on disk, 0 `cudaMemcpy` errors, 0 OOMs,
+  no panic. Runs: `preflight/runs/preflight-cuda-0425-prod-geaed741.json` and its `mlx-cuda` sibling.
+- **qwen3-vl keeps its image maximum** (#543), which no profile covers: one 3840×2160 page on `qwen3-vl:4b-thinking-q4_K_M`
+  costs 8,183 prompt tokens on production, which fits the 8,160 image tokens measured on #543. At a maximum of 4096 the
+  image would cost 4,080.
+
+## Metal: gate 6 so far (2026-12-28)
+
+The Metal host's results, from its comments on #540. Fold `0.40.21-dynres-33-g055259d` against production
+`0.40.21-dynres-0-g3f465c2`.
+
+**OCRBench, all 1,000 rows, think off: no loss shown.** gemma4:31b-nvfp4 goes 837 → 832 (p = 0.227) and
+gemma4:31b-it-q4_K_M 828 → 831 (p = 0.453).
+
+**Think-on, full ladder 16384 → 131072, one run per cell**, production → fold:
+
+| model | unfinished, of 27 | contract, of 20 | box hits, of 120 | mean IoU | answers identical, of 28 |
+|---|---|---|---|---|---|
+| qwen3.8:27b-nvfp4 | 0 → 0 | 20 → 18 | 120 → 114 | 0.954 → 0.887 | 0 |
+| gemma4:31b-nvfp4 | 0 → 0 | 18 → 18 | 110 → 110 | 0.871 → 0.871 | 0 |
+| gemma4:26b-nvfp4 | 3 → 2 | 16 → 16 | 104 → 107 | 0.808 → 0.842 | 7 |
+| gemma4:31b-it-q4_K_M | 0 → 0 | 17 → 17 | 104 → 104 | 0.825 → 0.825 | 28 |
+
+- **qwen3.8's two lost contract tests did not repeat.** It runs at a temperature of 1 without a seed. Repeated ten times
+  per build, the two tests pass 18 of 20 on production and 19 of 20 on the fold, which passes the rule posted before the
+  repeats ran. All three failures leave out `ref_size`, and their boxes are right. The first run's two failures had
+  wrong y values instead. That did not come back in 40 answers, and v0.34.3 shows it too.
+- **On gemma4:26b, the seven tests checked differ because of drafting.** They had ended at different context sizes. With
+  drafting off they give the same text on both builds, to the byte.
+- **Stability:** no panic and no out-of-memory error on either build in any think-on run so far.
+- **Still to come:** qwen3.6:35b-a3b-q4_K_M and qwen3.6:35b-a3b-nvfp4. If either shows a real loss, the fix follows on
+  `main`.
 
 ## What the gates must re-measure
 

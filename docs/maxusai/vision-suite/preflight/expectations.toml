@@ -4606,7 +4606,8 @@ model = "qwen2.5vl:3b-q4_K_M"
 model = "qwen2.5vl:3b-q4_K_M"
 # Carried from cuda-0-40-21. Checked live on the v0.40.25 fold image (sync-0.40.25-fold, 0.40.21-dynres-10-ge7ba325,
 # b13494) on sm_120a, 2026-12-20, in the canary: PASS, the 1.06x-ceiling trigger decodes healthily, slot clean after
-# (runs/preflight-cuda-0425-canary-ge7ba325.json). The canary ran without the node meter, so that run has no peak.
+# (runs/preflight-cuda-0425-canary-ge7ba325.json). Production after the deploy (0.40.25-dynres-0-geaed741,
+# 2026-12-28): PASS. Neither run had the node meter, so neither has a peak.
 
 [profiles.cuda-0-40-2]
 # The v0.40.2 fold (#460) moved both payload pins: llama.cpp b11081 -> b11351 (631109b34) and MLX
@@ -6448,6 +6449,8 @@ ladder = [68, 146, 578, 2306, 5186]
 # - Preflight: PASS=21 SKIP=8, every check with the status it had in v0.40.21's canary
 #   (runs/preflight-cuda-0425-canary-ge7ba325.json), payload_pin 22089e2be; the qwen2.5vl poison probe runs from
 #   [poison.cuda-0-40-25] and passes.
+# - Production after the deploy (0.40.25-dynres-0-geaed741, the tag as a Go-only swap onto the fold image, payload
+#   hash-identical), 2026-12-28: PASS=21 SKIP=8 (runs/preflight-cuda-0425-prod-geaed741.json).
 # - One row changes: qwen35 sets both image bounds by flag now (see its row), so it has no custom_bounds line.
 # - What b13494 changes that no row shows: the vision graph is reserved for the largest allowed image at load (llama.cpp
 #   489b7443e). The canary's vision compute buffers on CUDA0, v0.40.21 -> this payload: nemotron3 517 -> 526 MiB,
@@ -6645,6 +6648,8 @@ require_nonempty_thinking = true
 #   equal mlx-cuda-0-40-21's, prefixes 19, 13, 13.
 # - Preflight: PASS=11 SKIP=18, every check with the status it had in v0.40.21's canary
 #   (runs/preflight-mlx-cuda-0425-canary-ge7ba325.json), 0 cudaMemcpy errors and 0 OOMs with both GPUs visible.
+# - Production after the deploy (0.40.25-dynres-0-geaed741), 2026-12-28: PASS=11 SKIP=18
+#   (runs/preflight-mlx-cuda-0425-prod-geaed741.json), 0 cudaMemcpy errors.
 version_pattern = '^0\.40\.25-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
 mlx_build = "30cf178bb981dfe50d6a24ac9def412f16c1bce2"
 platform = "mlx-cuda"
