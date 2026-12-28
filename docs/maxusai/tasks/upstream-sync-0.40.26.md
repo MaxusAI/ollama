@@ -19,6 +19,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | 1, the merge | **done**. 9 conflicted files, and two breaks that git did not flag, below. `go build`, `go vet` and `go test ./...` pass in `golang:1.26` (the MLX tests skip there; `mlxtest-0426.sh` runs them on the image) |
 | 2, docs and paths | **clean** |
 | 3, the patch series | **applies**: all nine patches, upstream's new one included, apply in order to a fresh b13665 (`868803eb5`) with plain `git apply`. 903 gains one line. Its compile gate passes on sm_75 and sm_120a, with the mutation firing in all five CUDA tables (`tasks/mmq-compile-0426.sh`) |
+| tokenizers | **pass**: 14 served GGUFs, one per tokenizer and vocabulary, give the same token ids at b13494 and b13665 on 24,281 texts, except Muse Glimmer in 133 of them (below) |
 | 903 guard-page gate | to run (`tasks/mmq-0426-gate.sh`) |
 | 4, image | to build (`tasks/build-0426.sh`) |
 | MLX tests | to run (`tasks/mlxtest-0426.sh`) |
@@ -39,13 +40,27 @@ serves:
 
 | commit | what it changes | what checks it |
 |---|---|---|
-| af0cdb0a1 (#35021), 517de4be6, 38551e82b, f9e6c2572 | a new engine splits text before tokenizing, with fixes for some vocabularies | token ids, old payload against new, on every served GGUF: **no gate had this** |
+| af0cdb0a1 (#35021), 517de4be6, 38551e82b, f9e6c2572 | a new engine splits text before tokenizing, with fixes for some vocabularies | token ids, old version against new (`tasks/tokenizer-parity/run.sh`, new in this fold) |
 | a902b6a89 (#35117) | the exact GELU loses less precision for negative inputs | the vision cells and OCRBench |
 | d2413cefa (#33995) | the CUDA mma flash-attention kernel, Turing and newer | gemma4's loop gate |
 | 7e9975545 (#35055) | how mtmd hands image embeddings to the language model | the token ladders and the vision cells |
 | 8f3abefc7 (#26460) | the KV cache is created again when flash attention turns out to be off | memory at load, in the canary |
 | 00756dea4 (#35567) | batches with unaligned pointers skip a cuBLAS call | speed with several requests at once. Upstream reports a slowdown, fixed after this pin in b13731 (#35989) |
 | 2cd6e67b0 (#35431) | a fifth CUDA MMQ config table | 903's guard, extended |
+
+## Token ids
+
+llama.cpp #35021 replaces the regular expressions that split text before tokenizing with an engine of its own. No gate
+would have shown a change there: the token ladders count image tokens, and a scored cell only moves if its own prompt
+does. `tasks/tokenizer-parity/run.sh` builds both versions for the CPU, loads vocabularies only and compares the ids of
+pieces of this repo, hand-written cases and random strings by Unicode category, with special tokens parsed and not.
+
+- **13 of 14 files are identical** on all 24,281 texts: gemma4 (both forms), qwen2.5vl, qwen3-vl, qwen3.5, qwen4,
+  nemotron3 (both forms), nemotron-3.5 bolt, granite3.2-vision and three embedding models.
+- **Muse Glimmer changes in 133 random strings**, all of them with the letters `İK`, the Turkish dotted capital I before a K. That
+  is 517de4be6 (#35163), which upstream calls a fix of how GPT4O-type vocabularies split at a change of case.
+- Two files carry architecture names that only our compat layer knows. They were loaded under upstream's name, which
+  selects no other tokenizer.
 
 ## Merged cleanly, and wrong for this fork
 
