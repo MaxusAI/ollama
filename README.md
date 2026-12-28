@@ -28,18 +28,18 @@
 > with compat patches 001, 002, 004, 005, 801, 802, 805 and 903 (all but 001 and 802 re-cut for b13494), MLX `30cf178b`,
 > MLX-C `3a683463`. On Apple Silicon, MLX also carries [#529](https://github.com/MaxusAI/ollama/pull/529).
 > The tag includes the scheduler fixes [#534](https://github.com/MaxusAI/ollama/pull/534) and
-> [#536](https://github.com/MaxusAI/ollama/pull/536). The CUDA host serves it. gfx1151 and Apple Silicon keep
-> `v0.40.21-dynres` ([#523](https://github.com/MaxusAI/ollama/pull/523)) until they deploy this one. When the
+> [#536](https://github.com/MaxusAI/ollama/pull/536). The CUDA host and gfx1151 serve it. Apple Silicon keeps
+> `v0.40.21-dynres` ([#523](https://github.com/MaxusAI/ollama/pull/523)) until it deploys this one. When the
 > tag was cut, Metal's think-on results on the two qwen3.6 models were still to come. `main` moves ahead of the tags
 > between folds; a tag is the fixed point to build and roll back to.
 >
-> **Deployed** (versions read from each server's `/api/version` when its row was last updated; the CUDA host's on 2026-12-28, gfx1151's and Apple Silicon's on 2026-12-10):
+> **Deployed** (versions read from each server's `/api/version` when its row was last updated; the CUDA host's on 2026-12-28, gfx1151's on 2026-12-29, Apple Silicon's on 2026-12-10):
 >
 > | host | build | since | record |
 > |---|---|---|---|
 > | Apple Silicon, mlx-metal (`:11435`) | `0.40.21-dynres-0-g3f465c2`: the `v0.40.21-dynres` tag ([#523](https://github.com/MaxusAI/ollama/pull/523)), llama.cpp b12973, MLX `6a4891e5`, MLX-C `a26f2d58`. Both halves built at the tag. Preflight passes `mlx-metal-0-40-21` and `metal-0-40-21` on the stage and on production | 2026-12-10 17:53 | [the Metal leg](docs/maxusai/tasks/metal-leg-0.40.21.md), [v0.40.21 record](docs/maxusai/tasks/upstream-sync-0.40.21.md#deploy-on-apple-silicon-2026-12-10) |
 > | CUDA host, ai-server (`:11497`) | `0.40.25-dynres-0-geaed741`: the `v0.40.25-dynres` tag ([#540](https://github.com/MaxusAI/ollama/pull/540)), llama.cpp b13494, MLX `30cf178b`, MLX-C `3a683463`. A Go-only build: the tag's binary on the payload that passed the fold's gates, hash-identical in all 5,316 files. Preflight passes `cuda-0-40-25` and `mlx-cuda-0-40-25` on production | 2026-12-28 23:50 | [v0.40.25 record](docs/maxusai/tasks/upstream-sync-0.40.25.md#deploy-on-cuda-2026-12-28) |
-> | AMD gfx1151 (`:11434`) | `0.40.21-dynres-0-g3f465c2`: the `v0.40.21-dynres` tag ([#523](https://github.com/MaxusAI/ollama/pull/523)), llama.cpp b12973. Two llama-server slots per model (`OLLAMA_NUM_PARALLEL=2`, set explicitly because the default is 0). The store migration stays paused. Preflight passes `rocm7-0-40-21` on the release image and on production | 2026-12-10 14:28 | [#528](https://github.com/MaxusAI/ollama/pull/528), [the 2026-12-10 decision](docs/maxusai/amd-upgrade-gate.md#decision-2026-12-10--v04021-dynres-promoted-the-payload-moves-to-b12973) |
+> | AMD gfx1151 (`:11434`) | `0.40.25-dynres-0-geaed741`: the `v0.40.25-dynres` tag ([#540](https://github.com/MaxusAI/ollama/pull/540)), llama.cpp b13494. Two llama-server slots per model (`OLLAMA_NUM_PARALLEL=2`, set explicitly because the default is 0). The store migration stays paused. Preflight passes `rocm7-0-40-25` on the release image and on production | 2026-12-28 23:55 | [#542](https://github.com/MaxusAI/ollama/pull/542), [the 2026-12-28 decision](docs/maxusai/amd-upgrade-gate.md#decision-2026-12-28--v04025-dynres-promoted-the-payload-moves-to-b13494) |
 > | H100 (CUDA) | `0.35.0-dynres-15-ga657392`, a build of `main` past the v0.35.0 tag | 2026-10-03 | [v0.35.0 record](docs/maxusai/tasks/upstream-sync-0.35.0.md) |
 >
 > The CUDA host's build carries [#487](https://github.com/MaxusAI/ollama/pull/487): without it, an MLX
@@ -47,9 +47,9 @@
 > run the two-pass think+format flow (`OLLAMA_FORMAT_TWO_PASS=1`, [ADR 0045](docs/maxusai/adr/0045-think-format-single-pass-by-default-two-pass-in-production.md))
 > and set `OLLAMA_KV_CACHE_TYPE=f16` explicitly ([#387](https://github.com/MaxusAI/ollama/pull/387)). The ai-server
 > CUDA container and the Apple Silicon launchd agent also keep `OLLAMA_MLX_DRAFT_UNDER_GRAMMAR=0` (ADR 0033). Since
-> v0.40.25 the CUDA container also sets `OLLAMA_KV_CACHE_DISK_SIZE=0`, so that MLX writes no conversations to disk. The
-> Apple Silicon agent's plist still sets all three for `0.40.21-dynres-0-g3f465c2` (read on 2026-12-10). The H100's settings are in its
-> own record.
+> v0.40.25 the CUDA container also sets `OLLAMA_KV_CACHE_DISK_SIZE=0`, so that MLX writes no conversations to disk;
+> gfx1151 does not need it, because its image has no MLX. The Apple Silicon agent's plist still sets all three for
+> `0.40.21-dynres-0-g3f465c2` (read on 2026-12-10). The H100's settings are in its own record.
 >
 > On Apple Silicon, `0.40.21-dynres-0-g3f465c2` replaced `0.40.16-dynres-0-gd50a283` on 2026-12-10, and both halves
 > were built at the tag. The fold's head was gated on this host first
@@ -97,10 +97,10 @@
 
      For v0.40.25-dynres the table below is the verbatim output of
        release_matrix.py --version 0.40.25-dynres runs/preflight-cuda-0425-prod-geaed741.json \
-           runs/preflight-mlx-cuda-0425-prod-geaed741.json
-     The CUDA host is the first host on the tag: both rows are production's own runs on 0.40.25-dynres-0-geaed741
-     (since 2026-12-28 23:50). The other surfaces read "not run" until their hosts serve the tag; their
-     v0.40.21-dynres rows are in this file's history (#532 for rocm7, #533 for mlx-metal and metal). -->
+           runs/preflight-mlx-cuda-0425-prod-geaed741.json runs/preflight-rocm7-0425-prod-geaed741.json
+     The CUDA host and gfx1151 serve the tag: all three rows are production's own runs on 0.40.25-dynres-0-geaed741
+     (since 2026-12-28 23:50 and 23:55). The Metal surfaces read "not run" until Apple Silicon serves the tag; their
+     v0.40.21-dynres rows are in this file's history (#533). -->
 
 | surface | Build identity | MLX build pin | Toolchain pin | M5 tensor path | Image size ladder | Aspect ladder | Pinned image budget | thinking on/off | Output quality | fp16 overflow canary | Runner isolation | measured on |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -108,16 +108,16 @@
 | **mlx-cuda** | skipped | green | skipped | n/a | green | skipped | skipped | skipped | not run | skipped | green | `0.40.25-dynres-0-geaed741` |
 | **mlx-metal** | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | — |
 | **apple-silicon-mlx** | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | — |
-| **rocm7** | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | — |
+| **rocm7** | green | skipped | green | n/a | green | green | green | green | green | green | green | `0.40.25-dynres-0-geaed741` |
 | **rocm10** | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | — |
 | **cpu** | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | not run | — |
 
 Generated by `release_matrix.py` from recorded preflight runs. A surface with no run for this release reads *not run* — absence is shown, never assumed green. A group is reported at its weakest check, so one skipped probe does not read as a pass.
 
-`cuda` and `mlx-cuda` here are the deployed serving surface, measured on production itself. The post-deploy preflight
-runs without `--quality`, so their output quality reads *not run*. The other surfaces fill in as their hosts build
-and deploy the tag. `apple-silicon-mlx` is the deprecated alias for `mlx-metal` and will disappear from the generator
-with it.
+`cuda`, `mlx-cuda` and `rocm7` here are the deployed serving surfaces, measured on production itself. The CUDA host's
+post-deploy preflight runs without `--quality`, so its output quality reads *not run*. The other surfaces fill in as
+their hosts build and deploy the tag. `apple-silicon-mlx` is the deprecated alias for `mlx-metal` and will disappear
+from the generator with it.
 
 ### What differs from upstream, concretely
 
