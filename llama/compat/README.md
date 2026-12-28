@@ -27,6 +27,10 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/mtmd-model.cpp`
   (the file upstream refactored and renamed from `tools/mtmd/clip.cpp`, first
   seen at b12257, upstream #31865).
+- `002-vulkan-rdna2-flash-attn.patch` - turns off the scalar flash attention
+  tuning from upstream #34153 at head size 64 on RDNA2 cards with AMD's Windows
+  driver, where it more than halves prompt speed. Remove it once upstream fixes
+  this.
 - `002-llama-cpp-nemotron-dynres.patch` - switches the nemotron_v2_vl projector
   from a fixed 512x512 canvas (256 tokens/image) to native-aspect dynamic
   resolution (256..3328 tokens, `<img>`/`</img>` markers, interpolated position
@@ -163,6 +167,11 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   is that value. It equals upstream's `GGML_PAD(J*sizeof(block_q8_1_mmq),
   nthreads*sizeof(int))`, so the allocation is unchanged. The dense, MoE and
   fused gate/up paths all pad src1 with it. Upstream still has no guard.
+  **Extended for b13665 (the v0.40.26 fold).** llama.cpp `2cd6e67b0` (#35431)
+  gives sm_70 its own config table, `volta`. The b13494 cut applies there and
+  compiles, but would leave that table unguarded, because the guard names its
+  tables one by one. `tasks/mmq-compile-0426.sh` now requires its mutation to
+  fail in every CUDA table by name. **When a pin adds a table, add its line.**
   From 2026-10-13 (MaxusAI/ollama#462) to the v0.40.5 fold it was upstream's fix,
   llama.cpp#29953 as merged (`fc9ce6b9d`, 2026-10-08), backported to b11351, plus
   a compile-time y-tile guard. In `ggml/src/ggml-cuda/mmq.cu`, the tile is chosen
@@ -228,8 +237,8 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   - **The guard.** One helper, `ggml_cuda_mmq_get_nbytes_y_tile()` in
     `mmq-config.cuh` (`mmq.cuh` before b13494), sizes both the shared-memory y tile and the src1 padding. A
     compile-time guard at the end of `mmq.cu` checks it against the y load
-    loop's extent for every config of all ten config tables (since b13494 a CUDA
-    build has only its four; HIP has all ten): one explicitly
+    loop's extent for every config of every config table the build has (five on
+    CUDA, eleven on HIP): one explicitly
     instantiated `static_assert` per (table, type), the ROCm host's variant
     (MaxusAI/ollama#458). The guard states the requirement from the kernel's
     load loop, not from the padding helpers.
@@ -304,7 +313,7 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   existing GGUFs onto archs llama.cpp already has.)
 
 The compatibility source files stay in this directory and are linked into the
-fetched llama.cpp targets. The patch file only adds call sites.
+fetched llama.cpp targets. `001-llama-cpp-hooks.patch` only adds call sites.
 
 ### Number bands
 

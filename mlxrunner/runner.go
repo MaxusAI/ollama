@@ -708,7 +708,7 @@ func (r *Runner) Run(ctx context.Context, stop <-chan struct{}, host, port strin
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
-	// Report first, stop second (fork): runBatchRequests recovers an MLX
+	// Report first, stop second (fork): the scheduler recovers an MLX
 	// evaluation failure, reports it to every admitted caller and returns it as
 	// a fatalRunnerError. Returning it here cancels ctx, which cancels the
 	// handlers and closes their connections, so drain them first: the error is
@@ -716,7 +716,7 @@ func (r *Runner) Run(ctx context.Context, stop <-chan struct{}, host, port strin
 	// scheduler then reloads a clean runner rather than this process continuing
 	// on MLX state a failed evaluation abandoned.
 	g.Go(func() error {
-		err := r.runBatchRequests(ctx, stop)
+		err := (&batchScheduler{r: r}).run(ctx, stop)
 		if fatal := (fatalRunnerError{}); errors.As(err, &fatal) {
 			drain, cancel := context.WithTimeout(context.Background(), fatalDrainTimeout)
 			defer cancel()

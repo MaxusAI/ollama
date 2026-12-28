@@ -20,13 +20,13 @@ func (p panickingRequest) context() context.Context { p.fail(); return context.B
 func (p panickingRequest) reject(error)             {}
 
 // runPanicking feeds one panicking request to the batch scheduler and returns
-// what runBatchRequests returned.
+// what its run returned.
 func runPanicking(t *testing.T, r *Runner, fail func()) error {
 	t.Helper()
 	r.Requests = make(chan queuedRequest, 1)
 	r.Requests <- panickingRequest{fail: fail}
 	done := make(chan error, 1)
-	go func() { done <- r.runBatchRequests(context.Background(), nil) }()
+	go func() { done <- (&batchScheduler{r: r}).run(context.Background(), nil) }()
 	select {
 	case err := <-done:
 		return err
@@ -40,7 +40,7 @@ func runPanicking(t *testing.T, r *Runner, fail func()) error {
 // runner. Before the fork's recovery it unwound past Run and killed the
 // subprocess, so the client saw a dead runner and a Go stack instead of a
 // reason. With upstream's batch scheduler the recovery sits in
-// runBatchRequests.
+// batchScheduler.run.
 func TestSchedulerRecoversPanic(t *testing.T) {
 	err := runPanicking(t, &Runner{}, func() {
 		panic("mlx: cudaMallocAsync(&data, size, stream) failed: out of memory")
@@ -83,7 +83,7 @@ func TestSchedulerCancellationIsNotFatal(t *testing.T) {
 	r := &Runner{Requests: make(chan queuedRequest)}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := r.runBatchRequests(ctx, nil)
+	err := (&batchScheduler{r: r}).run(ctx, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}

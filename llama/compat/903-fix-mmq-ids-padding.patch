@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/mmq-config.cuh b/ggml/src/ggml-cuda/mmq-config.cuh
-index 622e135d0..3b924eb44 100644
+index 4b5de104b..a0ebc217f 100644
 --- a/ggml/src/ggml-cuda/mmq-config.cuh
 +++ b/ggml/src/ggml-cuda/mmq-config.cuh
-@@ -354,11 +354,17 @@ struct mmq_args {
+@@ -324,11 +324,17 @@ struct mmq_args {
      ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
  };
  
@@ -23,7 +23,7 @@ index 622e135d0..3b924eb44 100644
  
  template <ggml_type type, ggml_prec prec_src1>
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index d2b5fc5b5..6ee642c32 100644
+index ee3de2a79..33e37d736 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -6,6 +6,7 @@
@@ -86,7 +86,7 @@ index d2b5fc5b5..6ee642c32 100644
  
      if (!ids) {
          const int ntj = (ne1 + J_best - 1) / J_best;
-@@ -568,3 +569,60 @@ bool ggml_cuda_mmq_fusion_is_efficient(
+@@ -592,3 +593,61 @@ bool ggml_cuda_mmq_fusion_is_efficient(
      const int64_t tiles_efficiency_percent = 100 * ntiles / (nsm*tiles_nwaves);
      return tiles_efficiency_percent >= 90;
  }
@@ -95,8 +95,8 @@ index d2b5fc5b5..6ee642c32 100644
 +// sizes both the shared-memory y tile and the global src1 padding -- must cover the y load in
 +// mul_mat_q_process_tile, which runs l0 over [0, J*MMQ_TILE_Y_K) in steps of nthreads ints with no bound on l.
 +// The requirement is written from that loop with exact ceiling division, not from the helper or GGML_PAD, so a
-+// change to either side that makes them disagree fails the build for every table the build has (four on CUDA, all
-+// ten on HIP), with no GPU. One static_assert per (table, type) keeps each constant evaluation small. HIP keys off
++// change to either side that makes them disagree fails the build for every table the build has (five on CUDA, all
++// eleven on HIP), with no GPU. One static_assert per (table, type) keeps each constant evaluation small. HIP keys off
 +// __HIP_DEVICE_COMPILE__ because vendors/hip.h defines __CUDA_ARCH__ in every HIP pass, host included.
 +#if defined(GGML_USE_HIP)
 +#    if !defined(__HIP_DEVICE_COMPILE__)
@@ -133,6 +133,7 @@ index d2b5fc5b5..6ee642c32 100644
 +
 +GGML_CUDA_MMQ_Y_TILE_GUARD(pascal_older)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(pascal_dp4a)
++GGML_CUDA_MMQ_Y_TILE_GUARD(volta)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(ampere)
 +GGML_CUDA_MMQ_Y_TILE_GUARD(blackwell)
 +#ifdef GGML_USE_HIP // mmq-config.cuh has the AMD tables only there

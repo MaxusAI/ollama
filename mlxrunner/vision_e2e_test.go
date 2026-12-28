@@ -85,7 +85,7 @@ func TestVisionEndToEnd(t *testing.T) {
 	// Requests run through upstream's batch scheduler, as in the server.
 	schedCtx, stopScheduler := context.WithCancel(context.Background())
 	schedDone := make(chan error, 1)
-	go func() { schedDone <- r.runBatchRequests(schedCtx, nil) }()
+	go func() { schedDone <- (&batchScheduler{r: r}).run(schedCtx, nil) }()
 	defer func() { stopScheduler(); <-schedDone }()
 
 	ask := func(t *testing.T, question string, imgData []byte) string {
