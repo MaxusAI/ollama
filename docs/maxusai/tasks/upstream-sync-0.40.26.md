@@ -85,7 +85,21 @@ pieces of this repo, hand-written cases and random strings by Unicode category, 
 `llama/compat` now has two patches numbered 002: the fork's nemotron one, and upstream's `002-vulkan-rdna2-flash-attn`,
 which touches only the Vulkan backend.
 
-## To check on the new build
+## The two tool-call fixes
 
-- Both tool-call bugs that the maintainer left for this release: a tool call with blank arguments no longer returns
-  HTTP 400, and 9007199254740993 comes back unrounded.
+The maintainer left both bugs for this release. `tasks/toolcalls-0426.sh` asks for them on the built image, with
+v0.40.25-dynres as the control: a replayed call with blank arguments, and an order id of 9007199254740993 (2^53 + 1) in a
+generated call, over `/api/chat` and `/v1/chat/completions`.
+
+- **Blank arguments** (ollama/ollama#20595): fixed for every model, in the OpenAI layer.
+- **Whole numbers above 2^53** (ollama/ollama#20855): **fixed for some models only.** Upstream stopped the OpenAI layer from
+  rounding, and the parsers of Qwen3.5 to Qwen4 and Nemotron now keep them for `number` parameters too. The gemma4 and
+  qwen3-vl parsers still decode the call into floats. One call given to each parser, with no model:
+
+| parser | `integer` parameter, v0.40.25 → fold | `number` parameter, v0.40.25 → fold |
+|---|---|---|
+| qwen3.5 (also qwen3.6 and qwen3.8), qwen4, nemotron-3-nano | exact → exact | rounded → **exact** |
+| gemma4 | rounded → rounded | rounded → rounded |
+| qwen3-vl, both parsers | rounded → rounded | rounded → rounded |
+
+The rows for gemma4 and qwen3-vl are upstream's behaviour, not something the merge lost. This fold does not change it.
