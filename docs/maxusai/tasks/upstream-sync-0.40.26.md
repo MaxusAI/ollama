@@ -103,3 +103,10 @@ generated call, over `/api/chat` and `/v1/chat/completions`.
 | qwen3-vl, both parsers | rounded → rounded | rounded → rounded |
 
 The rows for gemma4 and qwen3-vl are upstream's behaviour, not something the merge lost. This fold does not change it.
+
+**No fork fix is needed.** Upstream has an open pull request for it, `ollama/ollama#20970` (2026-12-27, not reviewed yet): the
+server keeps the numbers as the model wrote them, for every parser. Applied to this tree on 2026-12-29, `/api/chat` returned
+the exact id for gemma4, both qwen3-vl parsers, qwen3.5, qwen4 and nemotron-3-nano, streamed or not, and the tests of
+`server`, `tools`, `api`, `middleware`, `openai`, `anthropic`, `agent` and `model/parsers` passed. Two of its hunks in
+`server/routes.go` need placing by hand here. **At the next fold:** check whether upstream has merged it, and if not,
+decide whether to carry it.
