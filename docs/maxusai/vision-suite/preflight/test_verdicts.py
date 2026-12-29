@@ -2125,6 +2125,69 @@ class TestCudaProfilesForTheV0425Fold(unittest.TestCase):
         self.assertNotIn("custom_bounds", self.exp["expect"]["cuda-0-40-25"]["qwen35"])
 
 
+class TestCudaProfilesForTheV0426Fold(unittest.TestCase):
+    """ADR 0011 and ADR 0032 on the CUDA host. The v0.40.26 fold (#549) moves llama.cpp b13494 -> b13665 and leaves MLX
+    at 30cf178b. CUDA builds of the v0.40.26-dynres lineage get cuda-0-40-26 and mlx-cuda-0-40-26, measured on the fold
+    image 0.40.25-dynres-8-gadcec04 (sm_120a) through a run-local expectations copy.
+
+    The interim stamps (0.40.25-dynres-N) stay on the 0-40-25 pair, the rollback target's, and payload_pin is what
+    stops a b13665 build from passing there.
+    """
+
+    PREDECESSOR = {"cuda-0-40-26": "cuda-0-40-25", "mlx-cuda-0-40-26": "mlx-cuda-0-40-25"}
+    ADMIT = (
+        "0.40.26-dynres-0-gabcdef0",    # a v0.40.26-dynres tag
+        "0.40.26-dynres-3-g1234567",    # main past it
+        "0.40.26-dynres.1-0-gabcdef0",  # a point tag (ADR 0032)
+    )
+    REJECT = (
+        "0.40.25-dynres-8-gadcec04",        # the fold's interim build: cuda-0-40-25 claims it
+        "0.40.25-dynres-0-geaed741",        # the v0.40.25-dynres tag, production before this fold
+        "0.40.2-dynres-0-gabcdef0",         # 0.40.2 is not 0.40.26 with the 6 cut off
+        "0.40.26-dynres-0-gabcdef0-dirty",  # a dirty tree describes nothing
+        "0.40.27-dynres-0-gabcdef0",        # the next upstream release: measure first
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        with open(pathlib.Path(__file__).parent / "expectations.toml", "rb") as fh:
+            cls.exp = tomllib.load(fh)
+
+    def test_pattern(self):
+        for pid in self.PREDECESSOR:
+            pat = re.compile(self.exp["profiles"][pid]["version_pattern"])
+            for stamp in self.ADMIT:
+                self.assertRegex(stamp, pat, f"{pid} must admit {stamp}")
+            for stamp in self.REJECT:
+                self.assertNotRegex(stamp, pat, f"{pid} must reject {stamp}")
+
+    def test_the_resolver_picks_each_folds_pair(self):
+        import preflight
+        for new, old in self.PREDECESSOR.items():
+            platform = self.exp["profiles"][new]["platform"]
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.26-dynres-0-gabcdef0")[0], new)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.25-dynres-0-geaed741")[0], old)
+            self.assertEqual(preflight.resolve_profile(self.exp, platform, "0.40.25-dynres-8-gadcec04")[0], old)
+
+    def test_the_payload_pins(self):
+        self.assertEqual(self.exp["profiles"]["cuda-0-40-26"]["llama_cpp_build"], "868803eb5")
+        for pid in self.PREDECESSOR:
+            self.assertEqual(self.exp["profiles"][pid]["mlx_build"], "30cf178bb981dfe50d6a24ac9def412f16c1bce2")
+
+    def test_the_poison_probe_has_its_own_entry(self):
+        """A CUDA profile without one skips the qwen2.5vl probe: every CUDA canary from v0.40.2 to v0.40.19 did."""
+        self.assertIn("cuda-0-40-26", self.exp["poison"])
+
+    def test_rows_equal_the_previous_payloads(self):
+        """Every row, not the ladders alone: they were copied without their comments, and nothing in them moved."""
+        for new, old in self.PREDECESSOR.items():
+            rows = {pid: {a: {k: v for k, v in row.items() if k != "measured_on"}
+                          for a, row in self.exp["expect"][pid].items()} for pid in (new, old)}
+            self.assertEqual(rows[new], rows[old], new)
+            for arch, row in self.exp["expect"][new].items():
+                self.assertEqual(row["measured_on"], "2026-12-29", f"{new} {arch}")
+
+
 class TestMetalProfilesForTheV0421Fold(unittest.TestCase):
     """ADR 0011 and ADR 0032 on Apple Silicon at the v0.40.21 fold (#523, the Metal leg #525): MLX 54a70511 ->
     6a4891e5 and llama.cpp b12177 -> b12973, so the v0.40.21-dynres lineage gets mlx-metal-0-40-21 and metal-0-40-21,
