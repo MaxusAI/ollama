@@ -20,11 +20,12 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | 2, docs and paths | **clean** |
 | 3, the patch series | **applies**: all nine patches, upstream's new one included, apply in order to a fresh b13665 (`868803eb5`) with plain `git apply`. 903 gains one line. Its compile gate passes on sm_75 and sm_120a, with the mutation firing in all five CUDA tables (`tasks/mmq-compile-0426.sh`) |
 | tokenizers | **pass**: 14 served GGUFs, one per tokenizer and vocabulary, give the same token ids at b13494 and b13665 on 24,281 texts, except Muse Glimmer in 133 of them (below) |
-| 903 guard-page gate | to run (`tasks/mmq-0426-gate.sh`) |
-| 4, image | to build (`tasks/build-0426.sh`) |
-| MLX tests | to run (`tasks/mlxtest-0426.sh`) |
-| 5, canary and preflight | to run (`tasks/canary-0426.sh`) |
-| 6, campaigns | to run (`tasks/gate6-0426.sh`), with 1,000 JPEG OCRBench rows per model |
+| 903 guard-page gate | **pass** on sm_75 (5 cases) and sm_120a (10 cases), 2026-12-29: with 903 no case reads outside its buffers, in three repeats each. The two controls, each with one half of the patch taken out, still fault, so the check still catches the bug (`tasks/mmq-0426-gate.sh`) |
+| 4, image | **built** in 3 h 15 min: `sync-0.40.26-fold` stamps `0.40.25-dynres-8-gadcec04`, llama-server `868803eb5`, libmlx `30cf178` (`tasks/build-0426.sh`) |
+| MLX tests | **no new failure**: 1,291 top-level tests pass and 8 fail, all 8 among the 45 that failed on the v0.40.25 fold; the 37 others, all conversation-cache tests of `mlxrunner`, pass now. `TestVisionGoldenParity`, `TestVisionEndToEnd` and `TestQuantizedMatmulNativeGlobalScale` pass (`tasks/mlxtest-0426.sh`) |
+| tool calls | **pass**, with two model families still rounding, as expected (below; `tasks/toolcalls-0426.sh`) |
+| 5, canary and preflight | **pass**, both GPUs visible: `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, the counts of the v0.40.25 fold; the six token ladders and the vision compute buffers equal that fold's; the qwen2.5vl probe passes; 0 `cudaMemcpy` errors, 0 OOMs. Profiles `cuda-0-40-26` and `mlx-cuda-0-40-26` (`tasks/canary-0426.sh`) |
+| 6, campaigns | running (`tasks/gate6-0426.sh`), then 1,000 JPEG OCRBench rows per model (`tasks/jpeg-0426.sh`) |
 | Metal, gfx1151 | to run |
 
 ## Native inputs
@@ -101,6 +102,18 @@ generated call, over `/api/chat` and `/v1/chat/completions`.
 | qwen3.5 (also qwen3.6 and qwen3.8), qwen4, nemotron-3-nano | exact → exact | rounded → **exact** |
 | gemma4 | rounded → rounded | rounded → rounded |
 | qwen3-vl, both parsers | rounded → rounded | rounded → rounded |
+
+**On the image** (2026-12-29, one call each, v0.40.25-dynres → fold): blank arguments, empty or spaces, were refused with
+HTTP 400 on all six models and are accepted on all six. The order id:
+
+| model | `/api/chat`, `integer` | `/api/chat`, `number` | `/v1`, `integer` | `/v1`, `number` |
+|---|---|---|---|---|
+| qwen3.5:9b, qwen4:35b-a3b, nemotron3:33b, muse-glimmer:30b | exact → exact | rounded → **exact** | rounded → **exact** | rounded → **exact** |
+| gemma4:e4b | rounded → rounded | rounded → rounded | rounded → rounded | rounded → rounded |
+| qwen3-vl:4b-thinking | rounded → rounded | (see note) | rounded → rounded | (see note) |
+
+Note: qwen3-vl wrote the `number` argument as `9007199254740993.` with a trailing point on both builds, so that cell says
+nothing about rounding.
 
 The rows for gemma4 and qwen3-vl are upstream's behaviour, not something the merge lost. This fold does not change it.
 
