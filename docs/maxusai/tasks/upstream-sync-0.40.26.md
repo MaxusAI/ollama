@@ -24,9 +24,10 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | 4, image | **built** in 3 h 15 min: `sync-0.40.26-fold` stamps `0.40.25-dynres-8-gadcec04`, llama-server `868803eb5`, libmlx `30cf178` (`tasks/build-0426.sh`) |
 | MLX tests | **no new failure**: 1,291 top-level tests pass and 8 fail, all 8 among the 45 that failed on the v0.40.25 fold; the 37 others, all conversation-cache tests of `mlxrunner`, pass now. `TestVisionGoldenParity`, `TestVisionEndToEnd` and `TestQuantizedMatmulNativeGlobalScale` pass (`tasks/mlxtest-0426.sh`) |
 | tool calls | **pass**, with two model families still rounding, as expected (below; `tasks/toolcalls-0426.sh`) |
-| 5, canary and preflight | **pass**, both GPUs visible: `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, the counts of the v0.40.25 fold; the six token ladders and the vision compute buffers equal that fold's; the qwen2.5vl probe passes; 0 `cudaMemcpy` errors, 0 OOMs. Profiles `cuda-0-40-26` and `mlx-cuda-0-40-26` (`tasks/canary-0426.sh`) |
-| 6, campaigns | running (`tasks/gate6-0426.sh`), then 1,000 JPEG OCRBench rows per model (`tasks/jpeg-0426.sh`) |
-| Metal, gfx1151 | to run |
+| 5, canary and preflight | **pass**, both GPUs visible: `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, the counts of the v0.40.25 fold; the six token ladders and the vision compute buffers equal that fold's; the qwen2.5vl probe passes; 0 `cudaMemcpy` errors, 0 OOMs. Vision models take 11 to 80 MiB more GPU memory at load (below). Profiles `cuda-0-40-26` and `mlx-cuda-0-40-26` (`tasks/canary-0426.sh`) |
+| 6, campaigns | think-off **passes**, no answer moves (below); think-on running (`tasks/gate6-0426.sh`), then 1,000 JPEG OCRBench rows per model (`tasks/jpeg-0426.sh`) |
+| gfx1151 | **passes** at `adcec0472`: every gate of that host has run and nothing blocks the fold there (below) |
+| Metal | to run |
 
 ## Native inputs
 
@@ -123,3 +124,32 @@ the exact id for gemma4, both qwen3-vl parsers, qwen3.5, qwen4 and nemotron-3-na
 `server`, `tools`, `api`, `middleware`, `openai`, `anthropic`, `agent` and `model/parsers` passed. Two of its hunks in
 `server/routes.go` need placing by hand here. **At the next fold:** check whether upstream has merged it, and if not,
 decide whether to carry it.
+
+## Gate 6 on CUDA
+
+Fold (`sync-0.40.26-fold`) against production's image (`v0.40.25-dynres`), a cold container per model and arm.
+
+- **Think-off: nothing moves.** gemma4 31b, 26b-a4b and e4b return the same answer in all 28 tests each, 84 of 84, and
+  `cmp_scored.py` finds no scored field that differs. Prompt token counts are equal too. No cell errored or needed a second
+  rung.
+
+## The new output buffer
+
+llama.cpp now hands an encoded image to the language model on the GPU (7e9975545, ggml-org/llama.cpp#35055), and reserves a
+buffer for it at load: the model's maximum image tokens × the embedding row × 4 bytes. v0.40.25's logs have no such line. On
+CUDA the canary and gate 6 logs show 11 to 80 MiB per load. gfx1151 measured 13 to 104 MiB on nine models and 512 MiB on
+`qwen3-vl:30b`, whose image cap is 16384 tokens. The compute buffers did not change.
+
+## gfx1151
+
+Reported on the pull request on 2026-12-29 (MaxusAI/ollama#549, comment 8178966790), measured at `adcec0472`:
+
+- **Think-off:** nemotron3, gemma4 26b and 31b, and qwen3.8 have 0 differing cells of about 1,000 each.
+- **Muse Glimmer moves with thinking off:** 74 of 1,010 cells. llama.cpp's move changes 73 (quality 12 better, 14 worse) and
+  the Go merge 49 (6 better, 9 worse). The Go part is one space: the rewritten renderer writes `[img-0]You`, the old one
+  `[img-0] You`. Upstream's tests expect no space, so it stays. Mean box overlap is 0.729 on all three images.
+- **Think-on:** every test converges. gemma4 26b has 0 differing cells, 31b 22 with no quality move, qwen3.8 22 better and 18
+  worse, nemotron3 32 better and 57 worse. nemotron3 is sampled, and 32 : 57 is inside that host's fold-to-fold spread
+  (18 : 56 to 46 : 21, in the v0.40.25 record). CUDA's gate 6 does not run nemotron3 with thinking on.
+- **Speed:** Qwen prompts are read 3 to 10% faster; gemma4 26b generates 1.3% slower; the rest is level.
+- **Tool calls, 903 under hipcc and preflight** (PASS=27 SKIP=5) agree with CUDA's results.
