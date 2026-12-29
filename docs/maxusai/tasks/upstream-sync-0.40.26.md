@@ -25,7 +25,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | MLX tests | **no new failure**: 1,291 top-level tests pass and 8 fail, all 8 among the 45 that failed on the v0.40.25 fold; the 37 others, all conversation-cache tests of `mlxrunner`, pass now. `TestVisionGoldenParity`, `TestVisionEndToEnd` and `TestQuantizedMatmulNativeGlobalScale` pass (`tasks/mlxtest-0426.sh`) |
 | tool calls | **pass**, with two model families still rounding, as expected (below; `tasks/toolcalls-0426.sh`) |
 | 5, canary and preflight | **pass**, both GPUs visible: `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, the counts of the v0.40.25 fold; the six token ladders and the vision compute buffers equal that fold's; the qwen2.5vl probe passes; 0 `cudaMemcpy` errors, 0 OOMs. Vision models take 11 to 80 MiB more GPU memory at load (below). Profiles `cuda-0-40-26` and `mlx-cuda-0-40-26` (`tasks/canary-0426.sh`) |
-| 6, campaigns | think-off **passes**, no answer moves (below); think-on running (`tasks/gate6-0426.sh`), then 1,000 JPEG OCRBench rows per model (`tasks/jpeg-0426.sh`) |
+| 6, campaigns | **passes**: no answer moves, think-off or think-on (below; `tasks/gate6-0426.sh`). 1,000 JPEG OCRBench rows per model running (`tasks/jpeg-0426.sh`) |
 | gfx1151 | **passes** at `adcec0472`: every gate of that host has run and nothing blocks the fold there (below) |
 | Metal | to run |
 
@@ -129,9 +129,16 @@ decide whether to carry it.
 
 Fold (`sync-0.40.26-fold`) against production's image (`v0.40.25-dynres`), a cold container per model and arm.
 
-- **Think-off: nothing moves.** gemma4 31b, 26b-a4b and e4b return the same answer in all 28 tests each, 84 of 84, and
-  `cmp_scored.py` finds no scored field that differs. Prompt token counts are equal too. No cell errored or needed a second
-  rung.
+- **Think-off: nothing moves.** gemma4 31b, 26b-a4b and e4b return byte-identical answers in all 28 tests each, 84 of 84.
+- **Think-on: nothing moves.** On the full ladder 16384 → 131072, 26b-a4b and 31b return byte-identical answers and thinking
+  in all 28 tests each, 56 of 56.
+- **The loop gate passes, 3 against 3.** 26b-a4b does not finish `bboxm_pin_noanc_named`, `bbox_contract_box2d_1img` and
+  `bbox_contract_adv_real` at 131072 on either build. They are the three repetition loops of the v0.40.25 record, with the
+  same thinking. 31b finishes every test at 16384.
+- In the score files only timings, `server_version` and `tag` differ. The prompt token counts are equal. No cell errored.
+- The two arms did run different engines: only the fold's logs have the output buffer below.
+
+All 412 files of the run are in `preflight-runs/gate6-0426-files`.
 
 ## The new output buffer
 
