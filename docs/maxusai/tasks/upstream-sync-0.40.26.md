@@ -12,7 +12,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
   - NemoChonk follow-ups, and a fix for an MLX conversation cache that had to go back further than its neighbours;
   - an MLX runner built for CUDA refuses to start without a visible GPU.
 
-## Status (updated 2026-12-29)
+## Status (updated 2026-12-30)
 
 | gate | state |
 |---|---|
@@ -28,6 +28,8 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | 6, campaigns | **passes**: no answer moves, think-off or think-on (below; `tasks/gate6-0426.sh`). 1,000 JPEG OCRBench rows on five models: no failure; four score the same as v0.40.25, and Qwen4 gains from #547 (below; `tasks/jpeg-0426.sh`) |
 | gfx1151 | **passes** at `adcec0472`: every gate of that host has run and nothing blocks the fold there (below) |
 | Metal | to run |
+| merge and tag | **done**: merged as `df0bcf30e` on 2026-12-30, on the maintainer's decision, before Metal's gates. Since the tested commit `adcec0472` only docs, preflight files, task scripts and `README.md` changed. Tagged `v0.40.26-dynres` the same day |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-30 18:09:51 (`0.40.26-dynres-0-gdf0bcf3`), and its own preflight passes on both platforms (below) |
 
 ## Native inputs
 
@@ -175,6 +177,23 @@ llama.cpp now hands an encoded image to the language model on the GPU (7e9975545
 buffer for it at load: the model's maximum image tokens × the embedding row × 4 bytes. v0.40.25's logs have no such line. On
 CUDA the canary and gate 6 logs show 11 to 80 MiB per load. gfx1151 measured 13 to 104 MiB on nine models and 512 MiB on
 `qwen3-vl:30b`, whose image cap is 16384 tokens. The compute buffers did not change.
+
+## Deploy on CUDA (2026-12-30)
+
+On the maintainer's word, production went from `v0.40.25-dynres` to the tag `v0.40.26-dynres`:
+- **Swap** (`tasks/swap-v0426.sh`): the tag's Go binary onto `sync-0.40.26-fold`, as `maxusai/ollama:v0.40.26-dynres`.
+  All 5,316 payload files are hash-identical to the gated image, and `llama-server` reports `868803eb5`. No Go file
+  changed since the gated image, so the binary differs only in its version stamp.
+- **Container** (`tasks/deploy-v0426.sh`): production was idle, stopped 18:09:39, and the new one answered by 18:09:51. It
+  sees both GPUs. Its docker settings equal the old one's except for the name and the image. The old container is kept,
+  stopped, for rollback.
+- **Production's own preflight** (`tasks/postdeploy-v0426.sh`, to 18:57): `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11
+  SKIP=18, every check with the status it had in production's run on v0.40.25 and in this fold's canary. The qwen2.5vl
+  poison probe passes. KV cache f16 in all 90 allocations, two-pass on, no conversation files on disk, 0 `cudaMemcpy`
+  errors, 0 OOMs, no panic. Production served its normal requests while the preflight ran; none failed. Runs:
+  `preflight/runs/preflight-cuda-0426-prod-gdf0bcf3.json` and its `mlx-cuda` sibling.
+- **qwen3-vl keeps its image maximum** (#543): one 3840×2160 page on `qwen3-vl:4b-thinking-q4_K_M` costs 8,183 prompt
+  tokens, as on v0.40.25.
 
 ## gfx1151
 
