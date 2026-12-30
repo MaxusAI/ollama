@@ -25,7 +25,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | MLX tests | **no new failure**: 1,291 top-level tests pass and 8 fail, all 8 among the 45 that failed on the v0.40.25 fold; the 37 others, all conversation-cache tests of `mlxrunner`, pass now. `TestVisionGoldenParity`, `TestVisionEndToEnd` and `TestQuantizedMatmulNativeGlobalScale` pass (`tasks/mlxtest-0426.sh`) |
 | tool calls | **pass**, with two model families still rounding, as expected (below; `tasks/toolcalls-0426.sh`) |
 | 5, canary and preflight | **pass**, both GPUs visible: `cuda` PASS=21 SKIP=8 and `mlx-cuda` PASS=11 SKIP=18, the counts of the v0.40.25 fold; the six token ladders and the vision compute buffers equal that fold's; the qwen2.5vl probe passes; 0 `cudaMemcpy` errors, 0 OOMs. Vision models take 11 to 80 MiB more GPU memory at load (below). Profiles `cuda-0-40-26` and `mlx-cuda-0-40-26` (`tasks/canary-0426.sh`) |
-| 6, campaigns | **passes**: no answer moves, think-off or think-on (below; `tasks/gate6-0426.sh`). 1,000 JPEG OCRBench rows per model running (`tasks/jpeg-0426.sh`) |
+| 6, campaigns | **passes**: no answer moves, think-off or think-on (below; `tasks/gate6-0426.sh`). 1,000 JPEG OCRBench rows on five models: no failure; four score the same as v0.40.25, and Qwen4 gains from #547 (below; `tasks/jpeg-0426.sh`) |
 | gfx1151 | **passes** at `adcec0472`: every gate of that host has run and nothing blocks the fold there (below) |
 | Metal | to run |
 
@@ -139,6 +139,35 @@ Fold (`sync-0.40.26-fold`) against production's image (`v0.40.25-dynres`), a col
 - The two arms did run different engines: only the fold's logs have the output buffer below.
 
 All 412 files of the run are in `preflight-runs/gate6-0426-files`.
+
+## 1,000 JPEGs on CUDA
+
+The vision suite sends only PNGs, so OCRBench rows 0 to 999, all JPEG, check how a JPEG is decoded and handed to the model.
+Think off, temperature 0, `sync-0.40.26-fold` against `v0.40.25-dynres`. No failed request, panic or out-of-memory error in the runs in this table.
+
+| model | production | fold | right only on production | right only on the fold | McNemar exact p | answers that differ | token counts that differ | empty answers, production / fold | errors |
+|---|---|---|---|---|---|---|---|---|---|
+| gemma4:31b-it-q4_K_M | 834 of 1000 | 834 of 1000 | 0 | 0 | 1.000 | 0 | 0 | 0 / 0 | 0 |
+| qwen3.8:27b-q4_K_M | 852 of 1000 | 852 of 1000 | 0 | 0 | 1.000 | 0 | 0 | 0 / 0 | 0 |
+| qwen3.6:35b-a3b-q4_K_M | 879 of 1000 | 879 of 1000 | 0 | 0 | 1.000 | 0 | 0 | 0 / 0 | 0 |
+| qwen4:35b-a3b-q4_K_M | 842 of 1000 | 857 of 1000 | 12 | 27 | 0.024 | 171 | 377 | 5 / 5 | 0 |
+| gemma4:31b-nvfp4 | 833 of 1000 | 833 of 1000 | 0 | 0 | 1.000 | 4 | 0 | 0 / 0 | 0 |
+
+- **Qwen4 moves because of #547, not because of the fold.** That change gives small images at least 64 tokens; it merged
+  after the v0.40.25 tag, so only the fold's image has it. The prompt token count goes up on 377 rows, the number #547
+  measured on Metal, and all 171 changed answers are among them: 313 → 328 right there. The other 623 rows return identical
+  answers and token counts. Metal measured 313 → 330 on the same images.
+- **`gemma4:31b-nvfp4` on MLX:** four answers differ in wording, each right or wrong on both builds. MLX is not
+  bit-reproducible, so a few such differences are expected. MLX itself does not move in this fold.
+- **The MLX model took four attempts; only the last one counts.** The first three were faults of the test setup.
+  1. A cap of 34 GiB is below the 34.6 GiB the model needs, so both builds refused every request, and the script still
+     ended without an error. It now stops when a model does not answer.
+  2. Both builds side by side at 40 GiB each filled the card. Both logged out-of-memory errors and v0.40.25's container
+     hung. On the 291 rows both had answered, 290 texts were identical and each build had 240 right.
+  3. One build at a time, started in a short pause of production: a production load hung while the test was loading, and one
+     request there failed after three minutes. I stopped the test.
+  4. `tasks/jpeg-yield-0426.py` runs only after production has been idle for 15 minutes, stops the test container at the
+     first production request, and goes on later from the last saved rows.
 
 ## The new output buffer
 
