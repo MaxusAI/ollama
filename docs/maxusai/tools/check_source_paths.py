@@ -75,6 +75,11 @@ SCANNED_SUFFIXES = (".go", ".py", ".md", ".sh", ".toml")
 SELF = ("docs/maxusai/tools/check_source_paths.py",
         "docs/maxusai/tools/test_check_source_paths.py")
 
+# Upstream tests whose data is made-up file names, such as `agent/a.go`. Upstream's
+# files are not ours to change, so they are named here, one by one.
+FIXTURES = (".github/scripts/test_scope_test.py",  # v0.40.26, #20861
+            "agent/skills_test.go")                # v0.40.26, #20443
+
 HISTORICAL_PREFIXES = (
     "docs/maxusai/adr/",                 # decided then, true then
     "docs/maxusai/tasks/",               # what a dated sync actually ran
@@ -124,7 +129,7 @@ def scan(root, tracked, limit_to=None, lines=None):
             continue
         if not rel.endswith(SCANNED_SUFFIXES) or rel.startswith(HISTORICAL_PREFIXES):
             continue
-        if rel.startswith(SELF):
+        if rel.startswith(SELF) or rel in FIXTURES:
             continue
         full = os.path.join(root, rel)
         try:

@@ -45,6 +45,11 @@ _Nothing pending. `x/structured` moved to "Already retired" below on 2026-09-17.
 
 ## Already retired
 
+- **two glimmer parser fixes** — retired 2026-12-29 in the v0.40.26 fold, where upstream's rewrite of the parser
+  (#20855) covers both: the closing headers with thinking off (open upstream as #18687, which the fork had taken as
+  written), and end tags kept out of a response that has no message header. The fork's tests for them stay in
+  `model/parsers/glimmer_test.go` and pass on the new parser. What the fork adds now is `StartAnswer`
+  (`model/parsers/glimmer_answer.go`), which the two-pass think+format flow needs since the rewrite.
 - **stop sequences on MLX** (`stopper.go`) — retired 2026-12-20 in the v0.40.25 fold. Upstream's #20051 (v0.40.22)
   matches `stop` in the runner's detokenizer: it holds back a possible prefix, never sends the stop text, and ends with
   done reason `stop`. The fork's `TestGenerationOutputStopAndMetrics` passes on it, and that is what the two-pass
