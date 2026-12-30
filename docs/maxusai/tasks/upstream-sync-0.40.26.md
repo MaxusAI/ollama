@@ -30,6 +30,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | Metal | to run |
 | merge and tag | **done**: merged as `df0bcf30e` on 2026-12-30, on the maintainer's decision, before Metal's gates. Since the tested commit `adcec0472` only docs, preflight files, task scripts and `README.md` changed. Tagged `v0.40.26-dynres` the same day |
 | deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-30 18:09:51 (`0.40.26-dynres-0-gdf0bcf3`), and its own preflight passes on both platforms (below) |
+| deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-30 18:29 (`0.40.26-dynres-0-gdf0bcf3`). `rocm7-0-40-26` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-30 decision](../amd-upgrade-gate.md#decision-2026-12-30--v04026-dynres-promoted-the-payload-moves-to-b13665) |
 
 ## Native inputs
 
