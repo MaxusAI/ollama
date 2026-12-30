@@ -189,3 +189,115 @@ Reported on the pull request on 2026-12-29 (MaxusAI/ollama#549, comment 81789667
   (18 : 56 to 46 : 21, in the v0.40.25 record). CUDA's gate 6 does not run nemotron3 with thinking on.
 - **Speed:** Qwen prompts are read 3 to 10% faster; gemma4 26b generates 1.3% slower; the rest is level.
 - **Tool calls, 903 under hipcc and preflight** (PASS=27 SKIP=5) agree with CUDA's results.
+
+### The details
+
+Written by the gfx1151 host (`amd-server`, 2026-12-29).
+
+**The setup.**
+- Image: `maxusai-ollama:0.40.25-dynres-8-gadcec04-rocm7-gfx1151`, built with `Dockerfile.rocm` on
+  `rocm/dev-ubuntu-24.04:7.2.4-complete` at `adcec0472`. The merged tree (`df0bcf30e`) differs from it
+  only under `docs/` and in `README.md`.
+- llama-server: commit `868803eb5` (b13665).
+- A payload-only arm, `0.40.25-dynres-4-g9af6633`: `main` with the fold's `llama/` and `LLAMA_CPP_VERSION`, and none of
+  the other changes. It is a local commit, not pushed. Its 51 native libraries are byte-identical to the fold image's,
+  so gate 6 separates the Go merge from the payload.
+- The canary ran in production's environment: f16 KV, flash attention on, two-pass, and two slots
+  (`OLLAMA_NUM_PARALLEL=2`). It served a hard-linked clone of production's store.
+- "Production" below is v0.40.25 (`0.40.25-dynres-0-geaed741`, b13494).
+
+**Gates 3 to 5.**
+- **903 under hipcc at b13665.** With all nine patches applied, `mmq.cu` compiles with no errors. The padding mutation
+  fails on the guard's `static_assert` in all eleven tables, the new `volta` one among them, with no syntax errors.
+  Restored, it compiles.
+- **Image.** 20 of the 51 native libraries differ from production's. 801's marker is in `libmtmd`; it works when its
+  variable is set and logs nothing when it is unset. The image has no Vulkan backend, so upstream's new
+  `002-vulkan-rdna2-flash-attn` patch changes nothing here.
+- **`rocm7-0-40-26`.** All 24 ladder values and the three prefixes are identical to `rocm7-0-40-25`'s. Preflight
+  `--quality` passes with PASS=27 SKIP=5 (`runs/preflight-rocm7-0426-canary-gadcec04.json`), and extraction quality is
+  1.00 on all three models. Check by check it differs from v0.40.25's run only in the version, the pin and the image
+  name.
+
+**Gate 6, the four gate models.**
+- **Think-off: nothing moves.** The fold image, the payload-only arm and v0.40.25 return byte-identical responses: 28 of
+  28 per model, in all three comparisons, on nemotron3:33b, gemma4:26b, gemma4:31b and qwen3.8:27b.
+- **Think-on: the loop gate passes.** All 27 cases end in `stop` on every model. The fold's cells (`r0426on_`) are
+  compared with v0.40.25's (`r0425on_`):
+
+  | model | sampling | cells that differ | quality: fold : v0.40.25 : neutral | ladder |
+  |---|---|---|---|---|
+  | nemotron3 | sampled (no card) | 232 of 1016 | 32 : 57 : 45 | 4 tests capped at 16384; all finish at 32768 |
+  | gemma4:26b-a4b | greedy (card) | 0 of 1008 | 0 : 0 : 0 | 3 tests capped at 16384; all finish at 32768 |
+  | gemma4:31b | greedy (card) | 22 of 1013 | 0 : 0 : 0 | all finish at 16384 |
+  | qwen3.8 | sampled (no card) | 133 of 1008 | 22 : 18 : 21 | all finish at 16384 |
+
+  - gemma4:26b returns v0.40.25's 28 responses byte for byte, thinking included.
+  - **nemotron3 leans worse, read here as sampling.** Counted per test it is 9 better and 15 worse (sign test, p = 0.31).
+    It hit 71 of 138 objects; the seven earlier versions measured on this host hit 67 to 87, and v0.40.25's 84 was one
+    of the best. If another host's think-on run leans the same way, it needs a second look.
+
+**Muse Glimmer's image answers move, from two causes.** Think-off, `muse-glimmer:30b-q4_K_M-dflash`, added to the gate
+because this release rewrites its renderer:
+
+| step | responses that differ | cells that differ | quality, better : worse |
+|---|---|---|---|
+| production, run twice | 0 of 28 | 0 of 1009 | 0 : 0 |
+| llama.cpp b13494 → b13665 | 28 of 28 | 73 of 1010 | 12 : 14 |
+| the Go merge | 21 of 28 | 49 of 1010 | 6 : 9 |
+| the whole fold | 28 of 28 | 74 of 1010 | 8 : 13 |
+
+- **That the Go part is only the space is tested.** It is the one difference in all 27 prompts of the suite. With the
+  space put back, the fold image returned the payload-only arm's answers byte for byte in all four tests tried.
+
+**Speed: no regression that matters, and faster Qwen prompts.** Three cold runs per image, order alternating, with no CI
+job on the host. Medians in tokens per second; "same" means the ranges of the three runs overlap:
+
+| model | text, 8k case | text, 32k case | image prompt | generation |
+|---|---|---|---|---|
+| qwen3.6:35b | 1574 → 1727 (**+9.7%**) | 1197 → 1278 (**+6.8%**) | 825 → 859 (**+4.2%**) | same |
+| qwen3.8:27b | 359 → 371 (**+3.4%**) | 298 → 307 (**+2.8%**) | 296 → 303 (**+2.5%**) | same |
+| gemma4:26b | same | same | same | 62.2 → 61.4 (−1.3%) |
+| gemma4:31b | same | same | same | same |
+| nemotron3:33b | same | same | 744 → 742 (−0.3%) | same |
+
+- The text prompts are about 9,500 and 38,000 tokens on the Qwen models and nemotron3, and 6,700 and 26,800 on gemma4.
+- nemotron3's generation row is weak: production stopped after 75 and 14 tokens in two of its three runs.
+
+**Memory: the new output buffer, model by model.** Runner VRAM after the load, in GiB:
+
+| model | production → fold | difference |
+|---|---|---|
+| qwen3-vl:30b | 24.80 → 25.30 | **+512 MiB** (its cap is 16384 tokens) |
+| muse-glimmer:30b | 21.82 → 21.92 | +104 MiB |
+| qwen3.8:27b | 18.90 → 18.98 | +80 MiB |
+| qwen2.5vl:7b | 9.01 → 9.06 | +56 MiB |
+| nemotron3:33b | 25.66 → 25.70 | +36 MiB |
+| qwen3.6:35b | 23.40 → 23.43 | +32 MiB |
+| qwen4:35b-a3b | 23.23 → 23.26 | +32 MiB |
+| gemma4:31b | 27.33 → 27.35 | +25 MiB |
+| glm-ocr | 5.15 → 5.17 | +24 MiB |
+| gemma4:26b | 20.15 → 20.16 | +13 MiB |
+
+- The difference is the same after one 3840×2160 image, and that image counts the same tokens on both, on all ten models.
+- Peak host memory during a load changes by −0.01 to +0.09 GiB.
+
+**Tool calls.** `tasks/toolcalls-0426.py` on five models (qwen3.8, gemma4:26b, nemotron3, qwen3-vl:30b, Muse Glimmer):
+
+| check | production | the fold |
+|---|---|---|
+| blank arguments | 10 of 10 HTTP 400 | 10 of 10 HTTP 200 |
+| 9007199254740993 kept exactly | 3 of 20 | 12 of 20 |
+
+The 8 that still round are gemma4:26b and qwen3-vl:30b, as the parser table above says. The other three are exact in
+every case, and so is Qwen4, which ran on the fold only.
+
+**Qwen4 (`qwen4:35b-a3b-q4_K_M`).** The same speed as production on the four tasks of #546, between −0.5% and +1.9%, and
+every task's ranges overlap. The draft model works, there is no `GGML_ASSERT`, and llama-server gets
+`--image-min-tokens 64` (#547). One large scene image, all four requests ending in `stop`:
+
+| request | prompt tokens | result |
+|---|---|---|
+| describe, think off | 2072 | `stop` |
+| describe, think on | 2071 | `stop` |
+| ground 6 labels (JSON schema, norm-1000), think off | 2132 | 6 of 6, mean IoU 0.984 |
+| the same, think on | 2131 | 6 of 6, mean IoU 0.959 |
