@@ -391,9 +391,8 @@ func refreshFreeMemory(ctx context.Context, timeout time.Duration, updated []boo
 		updatedDevices := refreshDevicesWithMetalRetry(rctx, ctx, timeout, dirs, devFilter, neededLibs)
 		for _, u := range updatedDevices {
 			for i := range devices {
-				if updated[i] {
-					continue
-				}
+				// Also replace what a runner answered above: its bookkeeping
+				// misses every model loaded or unloaded since its own load.
 				if sameRefreshDevice(u, devices[i]) {
 					updated[i] = true
 					devices[i].FreeMemory = u.FreeMemory
