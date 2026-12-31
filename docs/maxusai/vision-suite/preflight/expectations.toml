@@ -4773,7 +4773,8 @@ model = "qwen2.5vl:3b-q4_K_M"
 # Carried from cuda-0-40-25. Checked live on the v0.40.26 fold image (sync-0.40.26-fold, 0.40.25-dynres-8-gadcec04,
 # b13665) on sm_120a, 2026-12-29, in the canary: PASS, the 1.06x-ceiling trigger decodes healthily, slot clean after
 # (runs/preflight-cuda-0426-canary-gadcec04.json). Production after the deploy (0.40.26-dynres-0-gdf0bcf3,
-# 2026-12-30): PASS. Neither run had the node meter, so neither has a peak.
+# 2026-12-30): PASS. Production on main past the tag (0.40.26-dynres-6-g1bb6eb2,
+# 2026-12-31, and 0.40.26-dynres-7-g9e51874, 2027-01-01): PASS. None of these runs had the node meter, so none has a peak.
 
 [profiles.cuda-0-40-2]
 # The v0.40.2 fold (#460) moved both payload pins: llama.cpp b11081 -> b11351 (631109b34) and MLX
@@ -6979,6 +6980,10 @@ ladder = [68, 146, 578, 2306, 5186]
 #   868803eb5; the qwen2.5vl poison probe runs from [poison.cuda-0-40-26] and passes.
 # - Production after the deploy (0.40.26-dynres-0-gdf0bcf3, the tag as a Go-only swap onto the fold image, payload
 #   hash-identical), 2026-12-30: PASS=21 SKIP=8 (runs/preflight-cuda-0426-prod-gdf0bcf3.json).
+# - Production on main past the tag, two Go-only swaps onto the tag's image, payload hash-identical, every check as at
+#   the tag: 0.40.26-dynres-6-g1bb6eb2 (#555, #556), 2026-12-31, PASS=21 SKIP=8
+#   (runs/preflight-cuda-0426-prod-g1bb6eb2.json); 0.40.26-dynres-7-g9e51874 (#557 too), 2027-01-01, PASS=21 SKIP=8
+#   (runs/preflight-cuda-0426-prod-g9e51874.json).
 # version_pattern admits the v0.40.26-dynres lineage only. The fold's interim builds stamp 0.40.25-dynres-N, which
 # cuda-0-40-25 claims (its pin rejects this payload), so the canary measured them against a run-local copy
 # (tasks/exp-0426.py).
@@ -7073,6 +7078,9 @@ require_nonempty_thinking = true
 #   cudaMemcpy errors and 0 OOMs with both GPUs visible.
 # - Production after the deploy (0.40.26-dynres-0-gdf0bcf3), 2026-12-30: PASS=11 SKIP=18
 #   (runs/preflight-mlx-cuda-0426-prod-gdf0bcf3.json), 0 cudaMemcpy errors.
+# - Production on main past the tag, every check as at the tag, 0 cudaMemcpy errors: 0.40.26-dynres-6-g1bb6eb2,
+#   2026-12-31, PASS=11 SKIP=18 (runs/preflight-mlx-cuda-0426-prod-g1bb6eb2.json); 0.40.26-dynres-7-g9e51874,
+#   2027-01-01, PASS=11 SKIP=18 (runs/preflight-mlx-cuda-0426-prod-g9e51874.json).
 version_pattern = '^0\.40\.26-dynres(\.\d+)?-\d+-g[0-9a-f]{7,40}$'
 mlx_build = "30cf178bb981dfe50d6a24ac9def412f16c1bce2"
 platform = "mlx-cuda"

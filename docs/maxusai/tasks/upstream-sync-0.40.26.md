@@ -12,7 +12,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
   - NemoChonk follow-ups, and a fix for an MLX conversation cache that had to go back further than its neighbours;
   - an MLX runner built for CUDA refuses to start without a visible GPU.
 
-## Status (updated 2026-12-30)
+## Status (updated 2027-01-01)
 
 | gate | state |
 |---|---|
@@ -29,7 +29,7 @@ v0.40.25-dynres tag, the record of its deploy (#548) and qwen4's image minimum (
 | gfx1151 | **passes** at `adcec0472`: every gate of that host has run and nothing blocks the fold there (below) |
 | Metal | to run |
 | merge and tag | **done**: merged as `df0bcf30e` on 2026-12-30, on the maintainer's decision, before Metal's gates. Since the tested commit `adcec0472` only docs, preflight files, task scripts and `README.md` changed. Tagged `v0.40.26-dynres` the same day |
-| deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-30 18:09:51 (`0.40.26-dynres-0-gdf0bcf3`), and its own preflight passes on both platforms (below) |
+| deploy, CUDA | **done**: production on the CUDA host serves the tag since 2026-12-30 18:09:51 (`0.40.26-dynres-0-gdf0bcf3`), and its own preflight passes on both platforms (below). **Since 2027-01-01 08:07:47 it serves `main` past the tag** (`0.40.26-dynres-7-g9e51874`: #555, #556 and #557; from 2026-12-31 21:58:25 until then without #557), with the same preflight result, check for check (below) |
 | deploy, gfx1151 | **done**: production on gfx1151 serves the tag since 2026-12-30 18:29 (`0.40.26-dynres-0-gdf0bcf3`). `rocm7-0-40-26` passes on the release image and on production, PASS=27 SKIP=5; [the 2026-12-30 decision](../amd-upgrade-gate.md#decision-2026-12-30--v04026-dynres-promoted-the-payload-moves-to-b13665) |
 
 ## Native inputs
@@ -195,6 +195,61 @@ On the maintainer's word, production went from `v0.40.25-dynres` to the tag `v0.
   `preflight/runs/preflight-cuda-0426-prod-gdf0bcf3.json` and its `mlx-cuda` sibling.
 - **qwen3-vl keeps its image maximum** (#543): one 3840×2160 page on `qwen3-vl:4b-thinking-q4_K_M` costs 8,183 prompt
   tokens, as on v0.40.25.
+
+## Deploys on CUDA, main past the tag (2026-12-31 and 2027-01-01)
+
+On the maintainer's word, production went from the tag to `main` in two steps. Both builds are untagged.
+
+| build | adds | serving since | cuda | mlx-cuda |
+|---|---|---|---|---|
+| `0.40.26-dynres-6-g1bb6eb2` | #555, #556 | 2026-12-31 21:58:25 | PASS=21 SKIP=8 | PASS=11 SKIP=18 |
+| `0.40.26-dynres-7-g9e51874` | #557 | 2027-01-01 08:07:47 | PASS=21 SKIP=8 | PASS=11 SKIP=18 |
+
+- #555 reads free GPU memory with one process instead of three, and tries a second time before it uses an old value. On
+  2026-12-30 late readings had split `gemma4:31b-it-q4_K_M` over both GPUs, and two of 852 chat requests ran into the
+  client's time limit.
+- #556 puts the per-layer embedding table on an integrated GPU that has its own memory. It changes nothing on CUDA: no
+  launch gets `--override-tensor`.
+- #557 fixes a fault that #555 brought in, found after the first deploy.
+
+**The fault, and why the tests before the merge missed it.** #555 carried a rule from its upstream version: a GPU that
+a loaded model's runner has already answered for is not updated from the driver's reading. The runner's answer is its
+own bookkeeping, which misses every model loaded or unloaded since its own load. So with two or more models loaded the
+scheduler worked from an outdated number, although it had just asked the driver. The tag did not have this: there the
+driver's number replaced the runner's. #555 had only been tested with one model loaded. What showed it was two "using
+old values" lines in production's log after the first deploy, both in the wait after one unload.
+
+Measured on 2026-12-31 and 2027-01-01 with `qwen2.5vl:3b-q4_K_M` and `gemma4:e2b-it-q4_K_M` loaded and one of them
+unloaded, six times per build, in a throwaway container on the same GPUs:
+
+| build | unloads after which the memory was seen to return | wait |
+|---|---|---|
+| the tag | 6 of 6 | 4.4 to 5.0 s |
+| `g1bb6eb2` | 1 of 6 | 2.4 s in that one, otherwise the full 6.0 to 6.1 s |
+| `g9e51874` | 6 of 6 | 2.2 to 2.5 s |
+
+`gemma4:31b-it-q4_K_M` asked for at 262144 tokens beside a loaded `qwen2.5vl:3b` (one run per build): `g1bb6eb2` saw
+53.0 GiB free and unloaded the small model for nothing; `g9e51874` saw 78.4 GiB, where `nvidia-smi` said 78.9 GiB, and
+loaded it alongside on one GPU. Production had no client requests between the first deploy's own check and the second
+deploy, so the fault cost waits and an extra unload in tests, and no failed request.
+
+- **Swaps** (as `tasks/swap-v0426.sh`, with the tag's image as the base): `main`'s Go binary onto `v0.40.26-dynres`, as
+  `maxusai/ollama:main-<stamp>`. Since the tag only `docs/`, `README.md` and Go source changed. Both source trees are
+  the ones the full Go suite ran on, except for one line of docs in the second. All 5,316 payload files are
+  hash-identical to the tag's image, and `llama-server` reports `868803eb5`.
+- **Container** (`tasks/deploy-v0426.sh`, both times): production was idle and was down for 11 seconds. The new
+  container sees both GPUs, and its docker settings equal the old one's except for the name and the image. The
+  tag's container is kept, stopped, for rollback.
+- **Production's own preflight** (`tasks/postdeploy-v0426.sh`; to 2026-12-31 22:33 and to 2027-01-01 08:50): every
+  check has the status it had at the tag, both times. The qwen2.5vl poison probe passes. KV cache f16 in all 10
+  allocations each time, two-pass on, no conversation files on disk, 0 `cudaMemcpy` errors, 0 OOMs, no panic. Runs:
+  `preflight/runs/preflight-cuda-0426-prod-g1bb6eb2.json`, `preflight/runs/preflight-cuda-0426-prod-g9e51874.json` and
+  their `mlx-cuda` siblings.
+- **Free-memory readings during the second preflight:** none fell back to an old value and none needed a second
+  try. The first deploy's preflight, the same requests, had two fallbacks. All 93 requests answered 200, and no model
+  was split over both GPUs.
+- **qwen3-vl keeps its image maximum** (#543): the same 3840×2160 page costs 8,183 prompt tokens both times,
+  as at the tag.
 
 ## gfx1151
 
