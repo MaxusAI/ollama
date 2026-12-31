@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,12 @@ var defaultIntegratedROCmGFXTargets = map[string]struct{}{
 	// AMD Radeon 8060S / Ryzen AI Max+ 395.
 	"gfx1151": {},
 }
+
+// refreshTimeouts bounds each attempt to re-read free memory. The first is short,
+// so that a load starts soon. The second gives a busy host more time before the
+// old values are used: right after an unload they still count the unloaded model,
+// and the scheduler then splits the next one over GPUs it does not need.
+var refreshTimeouts = []time.Duration{3 * time.Second, 10 * time.Second}
 
 func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
 	deviceMu.Lock()
@@ -335,48 +342,12 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 		if !allDone() {
 			slog.Debug("unable to refresh all GPUs with existing runners, performing bootstrap discovery")
 
-			// Bootstrapping may take longer in some cases (AMD windows), but we
-			// would rather use stale free data to get the model running sooner
-			rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-
-			// Apply any device filters to avoid re-discovering unsupported devices
-			// and keep remapped IDs aligned.
-			devFilter := ml.GetDevicesEnv(devices)
-
-			for dir := range libDirs {
-				dirs := []string{ml.LibOllamaPath}
-				if dir != "" {
-					dirs = append(dirs, dir)
+			for i, timeout := range refreshTimeouts {
+				if i > 0 {
+					slog.Info("free memory not refreshed, reading it again", "timeout", timeout)
 				}
-				neededLibs := make(map[string]bool)
-				for i, dev := range devices {
-					if updated[i] {
-						continue
-					}
-					devDir := ""
-					if len(dev.LibraryPath) > 0 && dev.LibraryPath[len(dev.LibraryPath)-1] != ml.LibOllamaPath {
-						devDir = dev.LibraryPath[len(dev.LibraryPath)-1]
-					}
-					if devDir == dir {
-						neededLibs[dev.Library] = true
-					}
-				}
-				updatedDevices := refreshDevicesWithMetalRetry(rctx, ctx, 3*time.Second, dirs, devFilter, neededLibs)
-				for _, u := range updatedDevices {
-					for i := range devices {
-						if updated[i] {
-							continue
-						}
-						if sameRefreshDevice(u, devices[i]) {
-							updated[i] = true
-							devices[i].FreeMemory = u.FreeMemory
-							break
-						}
-					}
-					// TODO - consider evaluating if new devices have appeared (e.g. hotplug)
-				}
-				if allDone() {
+				refreshFreeMemory(ctx, timeout, updated)
+				if allDone() || ctx.Err() != nil {
 					break
 				}
 			}
@@ -387,6 +358,54 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 	}
 
 	return append([]ml.DeviceInfo{}, devices...)
+}
+
+// refreshFreeMemory re-reads free memory for the devices not yet marked in
+// updated, and marks the ones it got an answer for. The caller holds deviceMu.
+func refreshFreeMemory(ctx context.Context, timeout time.Duration, updated []bool) {
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Apply any device filters to avoid re-discovering unsupported devices
+	// and keep remapped IDs aligned.
+	devFilter := ml.GetDevicesEnv(devices)
+
+	for dir := range libDirs {
+		dirs := []string{ml.LibOllamaPath}
+		if dir != "" {
+			dirs = append(dirs, dir)
+		}
+		neededLibs := make(map[string]bool)
+		for i, dev := range devices {
+			if updated[i] {
+				continue
+			}
+			devDir := ""
+			if len(dev.LibraryPath) > 0 && dev.LibraryPath[len(dev.LibraryPath)-1] != ml.LibOllamaPath {
+				devDir = dev.LibraryPath[len(dev.LibraryPath)-1]
+			}
+			if devDir == dir {
+				neededLibs[dev.Library] = true
+			}
+		}
+		updatedDevices := refreshDevicesWithMetalRetry(rctx, ctx, timeout, dirs, devFilter, neededLibs)
+		for _, u := range updatedDevices {
+			for i := range devices {
+				if updated[i] {
+					continue
+				}
+				if sameRefreshDevice(u, devices[i]) {
+					updated[i] = true
+					devices[i].FreeMemory = u.FreeMemory
+					break
+				}
+			}
+			// TODO - consider evaluating if new devices have appeared (e.g. hotplug)
+		}
+		if !slices.Contains(updated, false) {
+			break
+		}
+	}
 }
 
 func sameRefreshDevice(updated, existing ml.DeviceInfo) bool {

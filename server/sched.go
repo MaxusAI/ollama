@@ -1691,8 +1691,11 @@ func (s *Scheduler) waitForVRAMRecovery(runner *runnerRef, runners []ml.Filtered
 	}
 	start := time.Now()
 
-	// Establish a baseline before we unload
-	gpusBefore := s.getGpuFn(context.Background(), runners)
+	// Establish a baseline before we unload. The unload waits for it, so give it no
+	// longer than the recovery itself gets.
+	baselineCtx, cancelBaseline := context.WithTimeout(context.Background(), s.waitForRecovery)
+	gpusBefore := s.getGpuFn(baselineCtx, runners)
+	cancelBaseline()
 	var totalMemoryBefore, freeMemoryBefore uint64
 	for _, gpu := range gpusBefore {
 		totalMemoryBefore += gpu.TotalMemory
