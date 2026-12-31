@@ -238,6 +238,7 @@ type llamaServerLaunchConfig struct {
 	gpuLibs              []string
 	extraEnvs            map[string]string
 	forceNoMMProjOffload bool
+	perLayerTableDevice  string
 }
 
 func newLlamaServerHTTPClient() *http.Client {
@@ -557,6 +558,7 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	}
 
 	params = appendLoadModeArgs(params, launch.opts, launch.gpus)
+	params = appendPerLayerTableArgs(params, launch.perLayerTableDevice)
 
 	// KV cache type
 	if launch.kvCacheType != "" {
@@ -1214,6 +1216,8 @@ func NewLlamaServerRunner(
 		gpuLibs:      slices.Clone(gpuLibs),
 		extraEnvs:    cloneStringMap(serverEnvs),
 	}
+	deviceLogNames := runnerDeviceLogNames(gpus, extraEnvs)
+	launch.perLayerTableDevice = perLayerTableDevice(config, gpus, deviceLogNames)
 
 	s := &llamaServerRunner{
 		client:           newLlamaServerHTTPClient(),
@@ -1225,7 +1229,7 @@ func NewLlamaServerRunner(
 		vramByDevice:     make(map[string]uint64),
 		systemFreeAtLoad: make(map[string]uint64),
 		gpus:             gpus,
-		deviceLogNames:   runnerDeviceLogNames(gpus, extraEnvs),
+		deviceLogNames:   deviceLogNames,
 		metadata:         f,
 		totalLayers:      f.KV().BlockCount() + 1,
 		rawEmbeddings:    legacyEmbeddingsWereRaw(f.KV()),
@@ -2016,7 +2020,7 @@ const Gemma4ImageAlign = gemma4ImageAlign
 func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, _ bool) ([]ml.DeviceID, error) {
 	slog.Info("loading model via llama-server", "model", s.modelPath)
 
-	if err := s.WaitUntilRunning(ctx); err != nil {
+	if err := s.waitUntilRunningWithTableFallback(ctx); err != nil {
 		retried, retryErr := s.retryWithMMProjCPUOffload(err)
 		if retryErr != nil {
 			return nil, retryErr

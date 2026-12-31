@@ -84,6 +84,10 @@ type LlamaServerConfig struct {
 	ManifestDigest       string
 	DraftModelPath       string
 	DraftModelShardPaths []string
+
+	// PerLayerTableOnGPU asks for the per-layer embedding table in GPU memory. The scheduler sets it
+	// when the GPU has memory of its own and the table fits; see per_layer_table.go.
+	PerLayerTableOnGPU bool
 }
 
 // IsLlamaCPP reports whether the server is backed by the llama.cpp
