@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,12 @@ var defaultIntegratedROCmGFXTargets = map[string]struct{}{
 	// AMD Radeon 8060S / Ryzen AI Max+ 395.
 	"gfx1151": {},
 }
+
+// refreshTimeouts bounds each attempt to re-read free memory. The first is short,
+// so that a load starts soon. The second gives a busy host more time before the
+// old values are used: right after an unload they still count the unloaded model,
+// and the scheduler then splits the next one over GPUs it does not need.
+var refreshTimeouts = []time.Duration{3 * time.Second, 10 * time.Second}
 
 func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
 	deviceMu.Lock()
@@ -335,28 +342,12 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 		if !allDone() {
 			slog.Debug("unable to refresh all GPUs with existing runners, performing bootstrap discovery")
 
-			// Bootstrapping may take longer in some cases (AMD windows), but we
-			// would rather use stale free data to get the model running sooner
-			rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-
-			// Apply any device filters to avoid re-discovering unsupported devices
-			// and keep remapped IDs aligned.
-			devFilter := ml.GetDevicesEnv(devices)
-
-			for dir := range libDirs {
-				updatedDevices := bootstrapDevicesWithMetalRetry(rctx, ctx, 3*time.Second, []string{ml.LibOllamaPath, dir}, devFilter)
-				for _, u := range updatedDevices {
-					for i := range devices {
-						if sameRefreshDevice(u, devices[i]) {
-							updated[i] = true
-							devices[i].FreeMemory = u.FreeMemory
-							break
-						}
-					}
-					// TODO - consider evaluating if new devices have appeared (e.g. hotplug)
+			for i, timeout := range refreshTimeouts {
+				if i > 0 {
+					slog.Info("free memory not refreshed, reading it again", "timeout", timeout)
 				}
-				if allDone() {
+				refreshFreeMemory(ctx, timeout, updated)
+				if allDone() || ctx.Err() != nil {
 					break
 				}
 			}
@@ -369,6 +360,54 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 	return append([]ml.DeviceInfo{}, devices...)
 }
 
+// refreshFreeMemory re-reads free memory for the devices not yet marked in
+// updated, and marks the ones it got an answer for. The caller holds deviceMu.
+func refreshFreeMemory(ctx context.Context, timeout time.Duration, updated []bool) {
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Apply any device filters to avoid re-discovering unsupported devices
+	// and keep remapped IDs aligned.
+	devFilter := ml.GetDevicesEnv(devices)
+
+	for dir := range libDirs {
+		dirs := []string{ml.LibOllamaPath}
+		if dir != "" {
+			dirs = append(dirs, dir)
+		}
+		neededLibs := make(map[string]bool)
+		for i, dev := range devices {
+			if updated[i] {
+				continue
+			}
+			devDir := ""
+			if len(dev.LibraryPath) > 0 && dev.LibraryPath[len(dev.LibraryPath)-1] != ml.LibOllamaPath {
+				devDir = dev.LibraryPath[len(dev.LibraryPath)-1]
+			}
+			if devDir == dir {
+				neededLibs[dev.Library] = true
+			}
+		}
+		updatedDevices := refreshDevicesWithMetalRetry(rctx, ctx, timeout, dirs, devFilter, neededLibs)
+		for _, u := range updatedDevices {
+			for i := range devices {
+				if updated[i] {
+					continue
+				}
+				if sameRefreshDevice(u, devices[i]) {
+					updated[i] = true
+					devices[i].FreeMemory = u.FreeMemory
+					break
+				}
+			}
+			// TODO - consider evaluating if new devices have appeared (e.g. hotplug)
+		}
+		if !slices.Contains(updated, false) {
+			break
+		}
+	}
+}
+
 func sameRefreshDevice(updated, existing ml.DeviceInfo) bool {
 	if updated.Library != existing.Library {
 		return false
@@ -376,7 +415,16 @@ func sameRefreshDevice(updated, existing ml.DeviceInfo) bool {
 	if updated.PCIID != "" && existing.PCIID != "" {
 		return strings.EqualFold(updated.PCIID, existing.PCIID)
 	}
-	return updated.DeviceID == existing.DeviceID
+	if updated.DeviceID != existing.DeviceID {
+		return false
+	}
+	if updated.TotalMemory > 0 && existing.TotalMemory > 0 && !ml.SimilarDeviceMemory(updated.TotalMemory, existing.TotalMemory) {
+		return false
+	}
+	if updated.Description != "" && existing.Description != "" && !ml.SimilarDeviceDescription(updated.Description, existing.Description) {
+		return false
+	}
+	return true
 }
 
 func filterIntegratedGPUs(devices []ml.DeviceInfo) []ml.DeviceInfo {
@@ -486,6 +534,22 @@ func filterOverlapByLibrary(supported map[string]map[string]map[string]int, need
 }
 
 func bootstrapDevicesWithMetalRetry(firstAttemptCtx, retryParentCtx context.Context, timeout time.Duration, ollamaLibDirs []string, extraEnvs map[string]string) []ml.DeviceInfo {
+	return discoverDevicesWithMetalRetry(firstAttemptCtx, retryParentCtx, timeout, ollamaLibDirs, extraEnvs, llamaServerBootstrapDevicesWithStatus)
+}
+
+func refreshDevicesWithMetalRetry(firstAttemptCtx, retryParentCtx context.Context, timeout time.Duration, ollamaLibDirs []string, extraEnvs map[string]string, neededLibs map[string]bool) []ml.DeviceInfo {
+	return discoverDevicesWithMetalRetry(firstAttemptCtx, retryParentCtx, timeout, ollamaLibDirs, extraEnvs, func(ctx context.Context, libDirs []string, envs map[string]string) ([]ml.DeviceInfo, *llm.StatusWriter, error) {
+		return llamaServerRefreshDevicesWithStatus(ctx, libDirs, envs, neededLibs)
+	})
+}
+
+func discoverDevicesWithMetalRetry(
+	firstAttemptCtx, retryParentCtx context.Context,
+	timeout time.Duration,
+	ollamaLibDirs []string,
+	extraEnvs map[string]string,
+	discoverFn func(context.Context, []string, map[string]string) ([]ml.DeviceInfo, *llm.StatusWriter, error),
+) []ml.DeviceInfo {
 	extraEnvs = normalizeDiscoveryEnv(ollamaLibDirs, extraEnvs)
 
 	runDiscovery := func(ctx context.Context, extraEnvs map[string]string) ([]ml.DeviceInfo, *llm.StatusWriter, error) {
@@ -493,7 +557,7 @@ func bootstrapDevicesWithMetalRetry(firstAttemptCtx, retryParentCtx context.Cont
 		defer func() {
 			slog.Debug("bootstrap discovery took", "duration", time.Since(start), "OLLAMA_LIBRARY_PATH", ollamaLibDirs, "extra_envs", extraEnvs)
 		}()
-		return bootstrapDevicesWithStatusWatchdog(ctx, ollamaLibDirs, extraEnvs)
+		return runBootstrapDevicesWithStatusWatchdog(ctx, ollamaLibDirs, extraEnvs, discoverFn)
 	}
 
 	devices, status, err := runDiscovery(firstAttemptCtx, extraEnvs)
@@ -559,10 +623,6 @@ type bootstrapDevicesResult struct {
 	devices []ml.DeviceInfo
 	status  *llm.StatusWriter
 	err     error
-}
-
-func bootstrapDevicesWithStatusWatchdog(ctx context.Context, ollamaLibDirs []string, extraEnvs map[string]string) ([]ml.DeviceInfo, *llm.StatusWriter, error) {
-	return runBootstrapDevicesWithStatusWatchdog(ctx, ollamaLibDirs, extraEnvs, llamaServerBootstrapDevicesWithStatus)
 }
 
 func runBootstrapDevicesWithStatusWatchdog(
