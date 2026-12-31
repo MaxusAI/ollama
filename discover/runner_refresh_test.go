@@ -164,3 +164,51 @@ func TestGPUDevicesDoesNotReadAgainPastTheCallersDeadline(t *testing.T) {
 		t.Errorf("read free memory %d times, want 1", n)
 	}
 }
+
+// cardRunner is a loaded model that answers for the first card from its own
+// bookkeeping: what was free when it was loaded, minus what it uses itself.
+type cardRunner struct{ free uint64 }
+
+func (r cardRunner) GetPort() int { return 0 }
+
+func (r cardRunner) HasExited() bool { return false }
+
+func (r cardRunner) GetActiveDeviceIDs() []ml.DeviceID {
+	return []ml.DeviceID{{Library: "CUDA", ID: "0"}}
+}
+
+func (r cardRunner) GetDeviceInfos(context.Context) []ml.DeviceInfo {
+	return []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA", ID: "0"}, FreeMemory: r.free}}
+}
+
+// A loaded model's bookkeeping still counts models that were unloaded since, and
+// misses the ones loaded since. When a card without a model makes the driver read
+// every card, the driver's number has to replace the bookkeeping.
+func TestGPUDevicesPrefersTheDriverOverARunnersBookkeeping(t *testing.T) {
+	setupRefresh(t, func(context.Context, int) (uint64, error) { return 83000 * refreshTestMiB, nil })
+	deviceMu.Lock()
+	second := devices[0]
+	second.DeviceID.ID, second.Name, second.Description, second.PCIID = "1", "CUDA1", "GPU B", "0000:02:00.0"
+	devices = append(devices, second)
+	probe := probeNativeDevices
+	probeNativeDevices = func(ctx context.Context, dir string, dirs []string, env map[string]string) ([]nativeProbeDevice, string, error) {
+		found, detail, err := probe(ctx, dir, dirs, env)
+		if err == nil {
+			b := found[0]
+			b.Name, b.Description, b.DeviceID, b.FreeMemory = "CUDA1", "GPU B", "0000:02:00.0", 9000*refreshTestMiB
+			found = append(found, b)
+		}
+		return found, detail, err
+	}
+	deviceMu.Unlock()
+
+	got := GPUDevices(t.Context(), []ml.FilteredRunnerDiscovery{cardRunner{free: 58000 * refreshTestMiB}})
+	if len(got) != 2 {
+		t.Fatalf("got %d devices, want 2", len(got))
+	}
+	for i, want := range []uint64{83000, 9000} {
+		if free := got[i].FreeMemory / refreshTestMiB; free != want {
+			t.Errorf("GPU %d: free memory = %d MiB, want the driver's %d MiB", i, free, want)
+		}
+	}
+}
