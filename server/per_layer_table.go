@@ -25,7 +25,7 @@ func perLayerTableFitsGPU(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, opts a
 		return false
 	}
 	gpu := gpus[0]
-	if gpu.Library != "ROCm" || !gpu.Integrated || integratedPoolIsShared(systemInfo, gpu) {
+	if !isCarvedOutROCm(systemInfo, gpu) {
 		return false
 	}
 

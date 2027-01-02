@@ -759,7 +759,7 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 	logTemplateSelection(req.model)
 
 	// Determine if we have discrete GPUs which we should monitor VRAM usage on during shutdown
-	discreteGPUs := false
+	discreteGPUs, carvedOutGPU := false, false
 iGPUScan:
 	for _, devid := range gpuIDs {
 		for _, dev := range loadGpus {
@@ -768,6 +768,7 @@ iGPUScan:
 					discreteGPUs = true
 					break iGPUScan
 				}
+				carvedOutGPU = carvedOutGPU || isCarvedOutROCm(systemInfo, dev)
 			}
 		}
 	}
@@ -798,6 +799,7 @@ iGPUScan:
 		sessionDuration: sessionDuration,
 		gpus:            gpuIDs,
 		discreteGPUs:    discreteGPUs,
+		carvedOutGPU:    carvedOutGPU,
 		runner:          runnerName,
 		totalSize:       totalSize,
 		vramSize:        vramSize,
@@ -1099,6 +1101,12 @@ func integratedPoolIsShared(systemInfo ml.SystemInfo, gpu ml.DeviceInfo) bool {
 	}
 
 	return gpu.TotalMemory <= systemInfo.HostTotalMemory
+}
+
+// isCarvedOutROCm reports whether gpu is an integrated ROCm GPU with memory of its own, set aside
+// from system RAM at boot.
+func isCarvedOutROCm(systemInfo ml.SystemInfo, gpu ml.DeviceInfo) bool {
+	return gpu.Library == "ROCm" && gpu.Integrated && !integratedPoolIsShared(systemInfo, gpu)
 }
 
 func availableMemoryForLoad(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo) (available, gpuFree uint64, systemLimited bool) {
@@ -1541,6 +1549,7 @@ type runnerRef struct {
 	loading      bool          // True only during initial load, then false forever
 	gpus         []ml.DeviceID // Recorded at time of provisioning
 	discreteGPUs bool          // True if all devices are discrete GPUs - used to skip VRAM recovery check for iGPUs
+	carvedOutGPU bool          // True if a device is an integrated GPU with memory of its own, which needs the VRAM recovery check too
 	runner       string
 	vramSize     uint64
 	totalSize    uint64
@@ -1683,14 +1692,22 @@ func (runner *runnerRef) reloadReason(ctx context.Context, req *LlmRequest) stri
 func (s *Scheduler) waitForVRAMRecovery(runner *runnerRef, runners []ml.FilteredRunnerDiscovery) chan any {
 	finished := make(chan any, 1)
 
-	// CPU, Metal and iGPUs don't need checking, so no waiting required
-	if len(runner.gpus) == 0 || !runner.discreteGPUs ||
+	// CPU, Metal and iGPUs that share system RAM don't need checking, so no waiting required
+	if len(runner.gpus) == 0 || (!runner.discreteGPUs && !runner.carvedOutGPU) ||
 		(len(runner.gpus) == 1 && runner.gpus[0].Library == "Metal") {
 		finished <- struct{}{}
 		slog.Debug("no need to wait for VRAM recovery", "runner", runner)
 		return finished
 	}
 	start := time.Now()
+
+	// An integrated GPU is usually the only one. Every loaded runner then answers for it from its own
+	// bookkeeping, which does not change when another one unloads, and the driver is never asked. So
+	// ask the driver: without runners to ask, that is what getGpuFn does.
+	askDriver := !runner.discreteGPUs
+	if askDriver {
+		runners = nil
+	}
 
 	// Establish a baseline before we unload. The unload waits for it, so give it no
 	// longer than the recovery itself gets.
@@ -1721,6 +1738,11 @@ func (s *Scheduler) waitForVRAMRecovery(runner *runnerRef, runners []ml.Filtered
 				for _, gpu := range gpusNow {
 					totalMemoryNow += gpu.TotalMemory
 					freeMemoryNow += gpu.FreeMemory
+				}
+				if askDriver {
+					// Another program may take memory in the meantime. Measure from the lowest
+					// reading, or the difference below wraps around and ends the wait at once.
+					freeMemoryBefore = min(freeMemoryBefore, freeMemoryNow)
 				}
 				if freeMemoryNow > freeMemoryBefore {
 					logutil.Trace("gpu VRAM convergence", "percent", int(float32(freeMemoryNow-freeMemoryBefore)/float32(runner.vramSize)*100))
